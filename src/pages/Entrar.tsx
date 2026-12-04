@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Eye, EyeOff, Loader2, Phone, SlidersHorizontal } from 'lucide-react'
+import { invoke } from '@tauri-apps/api/core'
+import { ArrowLeft, Eye, EyeOff, Loader2, Phone, QrCode, SlidersHorizontal } from 'lucide-react'
 import { accountId, loadAccounts, loadActiveId, loadSipConfig, saveAccount, toCredentials } from '../sip/config/sipConfigStore'
 import { useSip } from '../sip/react/useSip'
 import type { SipTransportProtocol } from '../sip/types'
 import { Sheet } from '../ui/Sheet'
 import { friendlyError } from '../ui/errors'
+
+// Celular lê o QR com a câmera; no PC cola-se o link copiado no painel do PBX32.
+const IS_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent)
+
+type QrAccount = { user: string; pass: string; name: string; server: string; port: number }
+type LoginConfig = { username: string; password: string; server: string; port?: number; protocol: SipTransportProtocol }
 
 const TRANSPORTS: Array<{ value: SipTransportProtocol; label: string; hint: string }> = [
   { value: 'udp', label: 'UDP', hint: 'Padrão' },
@@ -30,6 +37,8 @@ export default function Entrar() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [shakeKey, setShakeKey] = useState(0)
+  const [qrOpen, setQrOpen] = useState(false)
+  const [qrLink, setQrLink] = useState('')
 
   useEffect(() => {
     if (addMode) return
@@ -75,21 +84,58 @@ export default function Entrar() {
   const portValid = portNum === undefined || (Number.isInteger(portNum) && portNum > 0 && portNum < 65536)
   const canSubmit = user.trim() && password && server.trim() && portValid && !busy
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!canSubmit) return
+  async function login(getCfg: () => Promise<LoginConfig>) {
     setError(null)
     setBusy(true)
-    const cfg = { username: user.trim(), password, server: server.trim(), port: portNum, protocol }
     try {
+      const cfg = await getCfg()
       await sip.connectAndRegister({ ...cfg, id: accountId(cfg) })
       await saveAccount({ ...cfg, status: 'online' }, !addMode)
       navigate('/discador', { replace: true })
     } catch (err) {
-      setError(err instanceof Error ? friendlyError(err.message) : 'Não foi possível entrar')
+      // erros do login por QR já vêm em português do Rust, como texto
+      setError(typeof err === 'string' ? err : err instanceof Error ? friendlyError(err.message) : 'Não foi possível entrar')
       setShakeKey((k) => k + 1)
     } finally {
       setBusy(false)
+    }
+  }
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!canSubmit) return
+    void login(async () => ({ username: user.trim(), password, server: server.trim(), port: portNum, protocol }))
+  }
+
+  // O PBX entrega a conta uma única vez, cifrada com a chave do QR (ver src-tauri/src/qr_login.rs).
+  function loginWithQr(link: string) {
+    setQrOpen(false)
+    setQrLink('')
+    void login(async () => {
+      const a = await invoke<QrAccount>('qr_login', { link })
+      return { username: a.user, password: a.pass, server: a.server, port: a.port === 5060 ? undefined : a.port, protocol: 'udp' }
+    })
+  }
+
+  async function scanQr() {
+    if (!IS_MOBILE) {
+      setQrOpen(true)
+      return
+    }
+    setError(null)
+    try {
+      const { scan, Format, checkPermissions, requestPermissions } = await import('@tauri-apps/plugin-barcode-scanner')
+      let perm = await checkPermissions()
+      if (perm !== 'granted') perm = await requestPermissions()
+      if (perm !== 'granted') {
+        setError('Permita o uso da câmera para ler o QR code.')
+        return
+      }
+      const r = await scan({ formats: [Format.QRCode], windowed: false })
+      if (r?.content) loginWithQr(r.content)
+    } catch (err) {
+      const msg = String(err instanceof Error ? err.message : err)
+      if (!/cancel/i.test(msg)) setError('Não consegui ler o QR code.')
     }
   }
 
@@ -166,6 +212,10 @@ export default function Entrar() {
               {busy ? <Loader2 size={20} className="animate-spin" /> : null}
               {busy ? 'Conectando…' : addMode ? 'Adicionar conta' : 'Entrar'}
             </button>
+            <button type="button" onClick={() => void scanQr()} disabled={busy} className="btn-ghost w-full">
+              <QrCode size={19} />
+              Entrar com QR code
+            </button>
             <button type="button" onClick={() => setAdvanced(true)} className="btn-ghost w-full text-sm text-muted">
               <SlidersHorizontal size={17} />
               Avançado · {protocol.toUpperCase()}
@@ -174,6 +224,25 @@ export default function Entrar() {
           </div>
         </form>
       </div>
+
+      <Sheet open={qrOpen} onClose={() => setQrOpen(false)} title="Entrar com QR code">
+        <p className="mb-4 text-sm text-muted">
+          No painel do PBX32, abra o QR do ramal e toque em “Copiar link”. Cole aqui. O link vale uma vez, por 5 minutos.
+        </p>
+        <input
+          className="field"
+          value={qrLink}
+          onChange={(e) => setQrLink(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && qrLink.trim() && loginWithQr(qrLink.trim())}
+          placeholder="echo://login?…"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        <button type="button" disabled={!qrLink.trim()} onClick={() => loginWithQr(qrLink.trim())} className="btn-primary mt-5 w-full">
+          Entrar
+        </button>
+      </Sheet>
 
       <Sheet open={advanced} onClose={() => setAdvanced(false)} title="Conexão">
         <p className="mb-4 text-sm text-muted">Só mude se o seu provedor pedir.</p>

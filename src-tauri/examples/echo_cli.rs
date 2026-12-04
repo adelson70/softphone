@@ -1,6 +1,7 @@
 //! Núcleo do Echo sem interface, para testes manuais/automatizados contra um PBX real.
 //!
-//! Credenciais por ambiente: ECHO_USER, ECHO_PASS, ECHO_SERVER, [ECHO_PORT], [ECHO_TRANSPORT].
+//! Credenciais por ambiente: ECHO_USER, ECHO_PASS, ECHO_SERVER, [ECHO_PORT], [ECHO_TRANSPORT],
+//! ou ECHO_QR=echo://login?... (link do QR do PBX32: busca a conta como o app faz).
 //! Comandos pela entrada padrão, um por linha:
 //!   call N | answer | reject | hangup | hold | unhold | mute | unmute | dtmf D
 //!   xfer N | axfer N | add USER PASS (2ª conta) | active ID | unreg [ID] | snap | quit
@@ -9,12 +10,16 @@ use echo_lib::sip::engine::{self, Credentials, Event};
 use std::io::{BufRead, Write};
 
 fn creds(user: &str, pass: &str) -> Credentials {
+    creds_at(user, pass, std::env::var("ECHO_SERVER").expect("ECHO_SERVER"), std::env::var("ECHO_PORT").ok().and_then(|p| p.parse().ok()))
+}
+
+fn creds_at(user: &str, pass: &str, server: String, port: Option<u16>) -> Credentials {
     Credentials {
         id: None,
         username: user.into(),
         password: pass.into(),
-        server: std::env::var("ECHO_SERVER").expect("ECHO_SERVER"),
-        port: std::env::var("ECHO_PORT").ok().and_then(|p| p.parse().ok()),
+        server,
+        port,
         transport: std::env::var("ECHO_TRANSPORT").ok(),
         auth_user: None,
         srtp: None,
@@ -36,9 +41,22 @@ fn main() {
     let e = engine::engine();
     let r = e.exec_blocking(|e| e.use_null_sound()).unwrap();
     out(format!("{r:?}"));
-    let user = std::env::var("ECHO_USER").expect("ECHO_USER");
-    let pass = std::env::var("ECHO_PASS").expect("ECHO_PASS");
-    let c = creds(&user, &pass);
+    let c = match std::env::var("ECHO_QR") {
+        Ok(link) => match echo_lib::qr_login::fetch_account(&link) {
+            Ok(a) => {
+                out(format!("QR ok: ramal {} ({}) em {}:{}", a.user, a.name, a.server, a.port));
+                creds_at(&a.user, &a.pass, a.server, Some(a.port))
+            }
+            Err(e) => {
+                out(format!("ERR QR: {e}"));
+                return;
+            }
+        },
+        Err(_) => creds(
+            &std::env::var("ECHO_USER").expect("ECHO_USER"),
+            &std::env::var("ECHO_PASS").expect("ECHO_PASS"),
+        ),
+    };
     out(format!("{:?}", e.exec_blocking(move |e| e.register(c)).unwrap()));
 
     for line in std::io::stdin().lock().lines() {

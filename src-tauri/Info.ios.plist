@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>O Echo usa o microfone durante as chamadas.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>O Echo usa a câmera para ler o QR code de login do PBX.</string>
   <key>UIBackgroundModes</key>
   <array>
     <string>audio</string>

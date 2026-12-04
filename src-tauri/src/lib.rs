@@ -1,4 +1,5 @@
 mod call_alert;
+pub mod qr_login;
 pub mod sip;
 
 use sip::engine::{Event, EVT_DTMF, EVT_SNAPSHOT};
@@ -6,8 +7,10 @@ use tauri::{Emitter, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_store::Builder::new().build())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_store::Builder::new().build());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .setup(|app| {
             let handle = app.handle().clone();
             sip::engine::start(Box::new(move |ev| {
@@ -39,6 +42,7 @@ pub fn run() {
             sip::sip_audio_devices,
             sip::sip_set_audio_devices,
             sip::sip_network_changed,
+            qr_login::qr_login,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Echo")
