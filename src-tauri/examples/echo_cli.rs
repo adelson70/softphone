@@ -54,8 +54,8 @@ fn main() {
             "hangup" => e.exec_blocking(|e| e.hangup()).unwrap(),
             "hold" => e.exec_blocking(|e| e.set_hold(true)).unwrap(),
             "unhold" => e.exec_blocking(|e| e.set_hold(false)).unwrap(),
-            "mute" => Ok(e.exec_blocking(|e| e.set_muted(true)).unwrap()),
-            "unmute" => Ok(e.exec_blocking(|e| e.set_muted(false)).unwrap()),
+            "mute" => e.exec_blocking(|e| e.set_muted(true)).ok_or_else(|| "thread SIP encerrada".to_string()),
+            "unmute" => e.exec_blocking(|e| e.set_muted(false)).ok_or_else(|| "thread SIP encerrada".to_string()),
             "dtmf" => e.exec_blocking(move |e| e.send_dtmf(&a)).unwrap(),
             "xfer" => e.exec_blocking(move |e| e.transfer_blind(&a)).unwrap(),
             "axfer" => e.exec_blocking(move |e| e.transfer_attended(&a)).unwrap(),
@@ -66,7 +66,7 @@ fn main() {
             "active" => e.exec_blocking(move |e| e.set_active(&a)).unwrap(),
             "unreg" => {
                 let id = if a.is_empty() { None } else { Some(a) };
-                Ok(e.exec_blocking(move |e| e.unregister(id.as_deref())).unwrap())
+                e.exec_blocking(move |e| e.unregister(id.as_deref())).ok_or_else(|| "thread SIP encerrada".to_string())
             }
             "snap" => {
                 out(format!("S {}", serde_json::to_string(&e.snapshot()).unwrap()));
