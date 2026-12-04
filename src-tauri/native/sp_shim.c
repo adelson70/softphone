@@ -152,6 +152,22 @@ static void on_dtmf_digit(pjsua_call_id call_id, int digit)
     emit(SP_EV_DTMF, call_id, digit, 0, NULL, NULL);
 }
 
+/* re-INVITE recebido com P-Asserted-Identity: o PBX avisa quem está do outro lado agora. */
+static void on_call_tsx_state(pjsua_call_id call_id, pjsip_transaction *tsx, pjsip_event *e)
+{
+    static const pj_str_t PAI = { "P-Asserted-Identity", 19 };
+    pjsip_generic_string_hdr *h;
+    char who[256] = "";
+    if (tsx->role != PJSIP_ROLE_UAS || tsx->state != PJSIP_TSX_STATE_TRYING ||
+        pjsip_method_cmp(&tsx->method, pjsip_get_invite_method()) != 0 ||
+        e->type != PJSIP_EVENT_TSX_STATE || e->body.tsx_state.type != PJSIP_EVENT_RX_MSG)
+        return;
+    h = (pjsip_generic_string_hdr *)pjsip_msg_find_hdr_by_name(e->body.tsx_state.src.rdata->msg_info.msg, &PAI, NULL);
+    if (!h) return;
+    pjstr_copy(who, sizeof(who), &h->hvalue);
+    emit(SP_EV_PEER, call_id, 0, 0, who, NULL);
+}
+
 /* --------------------------------------------------------------- ciclo de vida */
 
 int sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_agent)
@@ -178,6 +194,7 @@ int sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_age
     cfg.cb.on_call_media_state = &on_call_media_state;
     cfg.cb.on_call_transfer_status = &on_call_transfer_status;
     cfg.cb.on_dtmf_digit = &on_dtmf_digit;
+    cfg.cb.on_call_tsx_state = &on_call_tsx_state;
 
     pjsua_logging_config_default(&log_cfg);
     log_cfg.level = (unsigned)log_level;

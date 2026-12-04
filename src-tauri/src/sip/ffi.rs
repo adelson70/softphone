@@ -9,6 +9,7 @@ pub const SP_EV_CALL_STATE: c_int = 3;
 pub const SP_EV_MEDIA: c_int = 4;
 pub const SP_EV_XFER: c_int = 5;
 pub const SP_EV_DTMF: c_int = 6;
+pub const SP_EV_PEER: c_int = 7;
 
 // pjsip_inv_state
 pub const INV_NULL: c_int = 0;

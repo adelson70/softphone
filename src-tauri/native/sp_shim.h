@@ -17,6 +17,7 @@ enum sp_event_kind {
     SP_EV_MEDIA = 4,     /* call_id, code = pjsua_call_media_status */
     SP_EV_XFER = 5,      /* call_id, code = status SIP, extra = final(0/1) */
     SP_EV_DTMF = 6,      /* call_id, code = dígito (char) */
+    SP_EV_PEER = 7,      /* call_id, text = P-Asserted-Identity de um re-INVITE (outro lado mudou, ex.: transferência) */
 };
 
 typedef struct sp_event {

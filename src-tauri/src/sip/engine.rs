@@ -368,6 +368,22 @@ impl Engine {
                 }
             }
 
+            // O PBX disse quem está do outro lado agora (ex.: depois de uma transferência).
+            SP_EV_PEER => self.update(|st| {
+                if st.call != Some(id) {
+                    return;
+                }
+                let mut p = parse_remote(&text);
+                if p.user.is_empty() || st.snap.remote_uri.as_deref() == Some(p.user.as_str()) {
+                    return;
+                }
+                st.snap.remote_uri = Some(p.user.clone());
+                if let Some(inc) = st.snap.incoming.as_mut() {
+                    p.account = inc.account.take();
+                    *inc = p;
+                }
+            }),
+
             SP_EV_DTMF => {
                 let digit = char::from_u32(code as u32).unwrap_or('?').to_string();
                 (self.emit)(Event::Dtmf(digit));
