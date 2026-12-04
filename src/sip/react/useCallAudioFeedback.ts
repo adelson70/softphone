@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react'
 import type { SipClientSnapshot } from '../types'
 import { audioFeedbackService } from '../../services/servicoFeedbackAudio'
+import { toneConnected, toneHold } from '../media/tones'
+
+const HOLD_REMINDER_MS = 5000
+const RING_VIBRATION = [600, 400, 600, 1400]
 
 /**
  * Hook que monitora estados de chamada SIP e toca sons de feedback apropriados.
@@ -129,6 +133,40 @@ export function useCallAudioFeedback(snapshot: SipClientSnapshot): void {
     prevDirectionRef.current = currentDirection
     prevErrorRef.current = currentError
   }, [snapshot.callStatus, snapshot.callDirection, snapshot.lastError])
+
+  // Atendida: bipe curto ao conectar.
+  const prevForConnect = useRef(snapshot.callStatus)
+  useEffect(() => {
+    const prev = prevForConnect.current
+    prevForConnect.current = snapshot.callStatus
+    if (snapshot.callStatus === 'established' && (prev === 'dialing' || prev === 'ringing' || prev === 'incoming')) {
+      // espera o toque de chamada parar
+      window.setTimeout(toneConnected, 80)
+    }
+  }, [snapshot.callStatus])
+
+  // Espera: bipe ao entrar e lembrete periódico enquanto durar.
+  const onHold = !!snapshot.held && snapshot.callStatus === 'established'
+  useEffect(() => {
+    if (!onHold) return
+    toneHold()
+    const id = window.setInterval(toneHold, HOLD_REMINDER_MS)
+    return () => window.clearInterval(id)
+  }, [onHold])
+
+  // Recebendo: vibra junto com o toque (celular).
+  const ringing = snapshot.callStatus === 'incoming'
+  useEffect(() => {
+    if (!ringing || !navigator.vibrate) return
+    const total = RING_VIBRATION.reduce((a, b) => a + b, 0)
+    const buzz = () => navigator.vibrate(RING_VIBRATION)
+    buzz()
+    const id = window.setInterval(buzz, total)
+    return () => {
+      window.clearInterval(id)
+      navigator.vibrate(0)
+    }
+  }, [ringing])
 
   // Cleanup: para todos os sons quando o componente desmonta
   useEffect(() => {

@@ -19,7 +19,7 @@ const DTMF_FREQUENCIES: Record<DtmfKey, [number, number]> = {
 
 let audioContext: AudioContext | null = null
 
-function getAudioContext(): AudioContext {
+export function getAudioContext(): AudioContext {
   if (!audioContext) audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
   return audioContext
 }

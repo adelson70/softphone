@@ -22,6 +22,8 @@ fn main() {
         );
     }
 
+    // O .pc guarda caminhos absolutos da hora do build (o projeto pode ter mudado de pasta):
+    // o prefixo atual vem primeiro e caminhos do .pc que não existem são ignorados.
     let pkg = |args: &[&str]| -> String {
         let out = Command::new("pkg-config")
             .args(args)
@@ -37,10 +39,12 @@ fn main() {
 
     // Shim C
     let mut cc = cc::Build::new();
-    cc.file("native/sp_shim.c").include("native").opt_level(2).warnings(false);
+    cc.file("native/sp_shim.c").include("native").include(prefix.join("include")).opt_level(2).warnings(false);
     for flag in pkg(&["--cflags"]).split_whitespace() {
         if let Some(inc) = flag.strip_prefix("-I") {
-            cc.include(inc);
+            if std::path::Path::new(inc).is_dir() {
+                cc.include(inc);
+            }
         } else if let Some(def) = flag.strip_prefix("-D") {
             let mut kv = def.splitn(2, '=');
             cc.define(kv.next().unwrap(), kv.next());
@@ -56,7 +60,9 @@ fn main() {
     let mut tokens = libs.split_whitespace();
     while let Some(tok) = tokens.next() {
         if let Some(dir) = tok.strip_prefix("-L") {
-            println!("cargo:rustc-link-search=native={dir}");
+            if std::path::Path::new(dir).is_dir() {
+                println!("cargo:rustc-link-search=native={dir}");
+            }
         } else if let Some(name) = tok.strip_prefix("-l") {
             // O runtime C++ é escolhido abaixo por plataforma (estático no Android).
             if name == "stdc++" && !target.contains("linux-gnu") {

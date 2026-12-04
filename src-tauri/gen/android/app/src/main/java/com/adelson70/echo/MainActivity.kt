@@ -48,6 +48,8 @@ class MainActivity : TauriActivity() {
   // Voltar: primeiro fecha gavetas da UI (window.__echoBack); senão volta no histórico;
   // na raiz, manda o app para segundo plano sem encerrar (o SIP continua recebendo chamadas).
   override fun onWebViewCreate(webView: WebView) {
+    // Toques de chamada (recebendo, chamando, ocupado, espera) tocam sem gesto do usuário.
+    webView.settings.mediaPlaybackRequiresUserGesture = false
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         webView.evaluateJavascript("(window.__echoBack && window.__echoBack()) === true") { handled ->
