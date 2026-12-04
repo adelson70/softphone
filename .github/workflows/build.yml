@@ -1,0 +1,100 @@
+# Builds do Echo (Tauri 2 + Rust + PJSIP). macOS/iOS só compilam em runner macOS.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Dependências do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libssl-dev libasound2-dev librsvg2-dev \
+            libayatana-appindicator3-dev ninja-build cmake pkg-config
+      - run: npm ci
+      - run: bash scripts/build-pjsip.sh x86_64-unknown-linux-gnu
+      - run: cd src-tauri && cargo test --release
+      - run: npx tauri build --bundles appimage,deb,rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: echo-linux
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-linux-android,x86_64-linux-android' }
+      - name: NDK
+        run: |
+          sdkmanager "ndk;27.1.12297006"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+          sudo apt-get install -y ninja-build
+      - run: npm ci
+      - run: |
+          bash scripts/build-pjsip.sh aarch64-linux-android
+          bash scripts/build-pjsip.sh x86_64-linux-android
+      - run: npx tauri android build --target aarch64 x86_64 --apk --aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: echo-android
+          path: |
+            src-tauri/gen/android/app/build/outputs/**/*.apk
+            src-tauri/gen/android/app/build/outputs/**/*.aab
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-apple-darwin,x86_64-apple-darwin' }
+      - run: brew install ninja pkg-config
+      - run: npm ci
+      - run: |
+          bash scripts/build-pjsip.sh aarch64-apple-darwin
+          bash scripts/build-pjsip.sh x86_64-apple-darwin
+      - run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: echo-macos
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+  ios:
+    runs-on: macos-15
+    # Assinatura: defina o secret APPLE_DEVELOPMENT_TEAM (Team ID) e os certificados/perfis no runner.
+    env:
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-apple-ios,aarch64-apple-ios-sim' }
+      - run: brew install ninja pkg-config
+      - run: npm ci
+      - run: bash scripts/build-pjsip.sh aarch64-apple-ios
+      - run: npx tauri ios init --ci
+      - run: npx tauri ios build --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios
+          path: src-tauri/gen/apple/build/**/*.ipa

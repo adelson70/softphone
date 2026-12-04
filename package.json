@@ -1,8 +1,8 @@
 {
-  "name": "Echo",
+  "name": "echo",
   "private": true,
-  "version": "2.0.0",
-  "description": "Softphone SIP multiplataforma com interface moderna e intuitiva para chamadas VoIP profissionais. Disponível para Windows, macOS e Linux com recursos avançados de gerenciamento de chamadas, histórico completo, agenda de contatos e controle de áudio. Suporte a UDP, TCP e WebSocket.",
+  "version": "3.0.0",
+  "description": "Softphone SIP leve e nativo (Tauri 2 + Rust + PJSIP) para Linux, macOS, Windows, Android e iOS: Opus, G.722, TLS/SRTP e cancelamento de eco.",
   "type": "module",
   "author": "adelson70",
   "repository": {
@@ -14,7 +14,6 @@
     "softphone",
     "sip",
     "voip",
-    "electron",
     "react",
     "typescript",
     "webrtc",
@@ -22,29 +21,28 @@
     "telephony",
     "call-management",
     "udp",
-    "tcp"
+    "tcp",
+    "tauri",
+    "rust"
   ],
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && electron-builder",
-    "build:native": "npm run native:setup && npm run native:build",
-    "build:full": "npm run build:native && npm run build",
+    "build:web": "tsc && vite build",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "generate-icons": "node build/generate-icons.cjs",
-    "native:setup": "node scripts/setup-pjsip.cjs",
-    "native:build": "cd native && npm install && npm run rebuild",
-    "native:rebuild": "cd native && npm run rebuild",
-    "native:clean": "cd native && npm run clean",
-    "postinstall": "node scripts/check-native.cjs",
-    "linux": "electron-builder --linux",
-    "mac": "electron-builder --mac",
-    "windows": "electron-builder --windows",
-    "all": "npm run linux && npm run mac && npm run windows"
+    "tauri": "tauri",
+    "pjsip": "bash scripts/build-pjsip.sh",
+    "app:dev": "tauri dev",
+    "build": "tauri build",
+    "build:linux": "bash scripts/build-pjsip.sh x86_64-unknown-linux-gnu && tauri build",
+    "build:android": "bash scripts/build-pjsip.sh aarch64-linux-android && bash scripts/build-pjsip.sh x86_64-linux-android && tauri android build --target aarch64 x86_64",
+    "build:mac": "bash scripts/build-pjsip.sh aarch64-apple-darwin && bash scripts/build-pjsip.sh x86_64-apple-darwin && tauri build --target universal-apple-darwin",
+    "build:ios": "bash scripts/build-pjsip.sh aarch64-apple-ios && tauri ios build",
+    "generate-icons": "tauri icon build/icon-512.png -o src-tauri/icons"
   },
   "dependencies": {
-    "dotenv": "^17.2.3",
-    "electron-store": "^11.0.2",
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-store": "^2.0.0",
     "lucide-react": "^0.561.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
@@ -52,28 +50,20 @@
     "sip.js": "^0.21.2"
   },
   "devDependencies": {
-    "@electron/rebuild": "^3.6.0",
+    "@tauri-apps/cli": "^2.0.0",
     "@types/react": "^18.2.64",
     "@types/react-dom": "^18.2.21",
     "@typescript-eslint/eslint-plugin": "^7.1.1",
     "@typescript-eslint/parser": "^7.1.1",
     "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.23",
-    "electron": "^30.0.1",
-    "electron-builder": "^24.13.3",
     "eslint": "^8.57.0",
     "eslint-plugin-react-hooks": "^4.6.0",
     "eslint-plugin-react-refresh": "^0.4.5",
-    "node-addon-api": "^8.0.0",
-    "node-gyp": "^10.0.1",
     "postcss": "^8.5.6",
     "sharp": "^0.34.5",
     "tailwindcss": "^3.4.19",
-    "to-ico": "^1.1.5",
     "typescript": "^5.2.2",
-    "vite": "^5.1.6",
-    "vite-plugin-electron": "^0.28.6",
-    "vite-plugin-electron-renderer": "^0.14.5"
-  },
-  "main": "dist-electron/main.js"
+    "vite": "^5.1.6"
+  }
 }

@@ -1,291 +1,213 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Card } from '../components/ui/Cartao'
-import { Button } from '../components/ui/Botao'
-import { InputText } from '../components/ui/EntradaTexto'
-import { InputPassword } from '../components/ui/EntradaSenha'
-import { Select } from '../components/ui/Seletor'
-import { loadSipConfig, saveSipConfig } from '../sip/config/sipConfigStore'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, Eye, EyeOff, Loader2, Phone, SlidersHorizontal } from 'lucide-react'
+import { accountId, loadAccounts, loadActiveId, loadSipConfig, saveAccount, toCredentials } from '../sip/config/sipConfigStore'
 import { useSip } from '../sip/react/useSip'
-import { useNavigate } from 'react-router-dom'
 import type { SipTransportProtocol } from '../sip/types'
+import { Sheet } from '../ui/Sheet'
 
-function UserIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M20 21a8 8 0 1 0-16 0"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M12 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function LockIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M7 11V8a5 5 0 0 1 10 0v3"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M6 11h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function GlobeIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M2 12h20"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function ChevronDownIcon({ open }: { open: boolean }) {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className={`transition-transform ${open ? 'rotate-180' : ''}`}
-    >
-      <path
-        d="M6 9l6 6 6-6"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
+const TRANSPORTS: Array<{ value: SipTransportProtocol; label: string; hint: string }> = [
+  { value: 'udp', label: 'UDP', hint: 'Padrão' },
+  { value: 'tcp', label: 'TCP', hint: 'Redes restritas' },
+  { value: 'tls', label: 'TLS', hint: 'Criptografado' },
+  { value: 'wss', label: 'WSS', hint: 'WebRTC' },
+]
 
 export default function Entrar() {
   const navigate = useNavigate()
   const sip = useSip()
-  const autoTriedRef = useRef(false)
-  const [sipUser, setSipUser] = useState('')
-  const [sipPassword, setSipPassword] = useState('')
-  const [sipDomain, setSipDomain] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [showAdvanced, setShowAdvanced] = useState(false)
-  const [port, setPort] = useState<number>(5060)
+  const [params] = useSearchParams()
+  const addMode = params.get('add') === '1'
+  const autoTried = useRef(false)
+  const [user, setUser] = useState('')
+  const [password, setPassword] = useState('')
+  const [server, setServer] = useState('')
+  const [port, setPort] = useState('')
   const [protocol, setProtocol] = useState<SipTransportProtocol>('udp')
+  const [showPass, setShowPass] = useState(false)
+  const [advanced, setAdvanced] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [shakeKey, setShakeKey] = useState(0)
 
   useEffect(() => {
-    let mounted = true
+    if (addMode) return
+    let alive = true
     loadSipConfig().then((cfg) => {
-      if (!mounted || !cfg) return
-      setSipUser(cfg.username ?? '')
-      setSipPassword(cfg.password ?? '')
-      setSipDomain(cfg.server ?? '')
-      setPort(cfg.port ?? 5060)
+      if (!alive || !cfg) return
+      setUser(cfg.username ?? '')
+      setPassword(cfg.password ?? '')
+      setServer(cfg.server ?? '')
+      setPort(cfg.port && cfg.port !== 5060 ? String(cfg.port) : '')
       setProtocol(cfg.protocol ?? 'udp')
     })
     return () => {
-      mounted = false
+      alive = false
     }
-  }, [])
+  }, [addMode])
 
-  // Auto-registro: se houver credenciais salvas, tenta registrar e leva para Caller.
+  // Reconecta sozinho com as contas salvas.
   useEffect(() => {
-    if (sip.snapshot.connection === 'registered') {
-      navigate('/discador')
+    if (addMode) return
+    if (sip.isRegistered) {
+      navigate('/discador', { replace: true })
       return
     }
-    if (autoTriedRef.current) return
-    autoTriedRef.current = true
-
+    if (autoTried.current) return
+    autoTried.current = true
     ;(async () => {
-      const cfg = await loadSipConfig()
-      if (!cfg?.username || !cfg?.password || !cfg?.server) return
-      setError(null)
-      setIsSubmitting(true)
+      const list = await loadAccounts()
+      if (list.length === 0) return
+      setBusy(true)
       try {
-        await sip.connectAndRegister({
-          username: cfg.username,
-          password: cfg.password,
-          server: cfg.server,
-          port: cfg.port,
-          protocol: cfg.protocol,
-        })
-        navigate('/discador')
+        await sip.restoreAccounts(list.map(toCredentials), (await loadActiveId()) ?? undefined)
+        navigate('/discador', { replace: true })
       } catch {
-        // Falhou -> fica no login para o usuário corrigir dados
+        /* usuário pode corrigir os dados */
       } finally {
-        setIsSubmitting(false)
+        setBusy(false)
       }
     })()
-  }, [navigate, sip, sip.snapshot.connection])
+  }, [addMode, navigate, sip, sip.isRegistered])
 
-  const canSubmit = useMemo(() => {
-    return sipUser.trim().length > 0 && sipPassword.length > 0 && sipDomain.trim().length > 0
-  }, [sipUser, sipPassword, sipDomain])
+  const portNum = port.trim() ? Number(port) : undefined
+  const portValid = portNum === undefined || (Number.isInteger(portNum) && portNum > 0 && portNum < 65536)
+  const canSubmit = user.trim() && password && server.trim() && portValid && !busy
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault()
+    if (!canSubmit) return
     setError(null)
-    setIsSubmitting(true)
+    setBusy(true)
+    const cfg = { username: user.trim(), password, server: server.trim(), port: portNum, protocol }
     try {
-      await sip.connectAndRegister({
-        username: sipUser.trim(),
-        password: sipPassword,
-        server: sipDomain.trim(),
-        port,
-        protocol,
-      })
-      await saveSipConfig({
-        username: sipUser.trim(),
-        password: sipPassword,
-        server: sipDomain.trim(),
-        status: 'online',
-        port,
-        protocol,
-      })
-      navigate('/discador')
-    } catch (err: any) {
-      setError(err?.message ?? 'Falha no registro')
+      await sip.connectAndRegister({ ...cfg, id: accountId(cfg) })
+      await saveAccount({ ...cfg, status: 'online' }, !addMode)
+      navigate('/discador', { replace: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível entrar')
+      setShakeKey((k) => k + 1)
     } finally {
-      setIsSubmitting(false)
+      setBusy(false)
     }
   }
 
   return (
-    <div className="relative h-screen overflow-hidden bg-background text-text">
-      <div className="flex h-full items-center justify-center p-6">
-        <Card className="w-full max-w-md border border-white/5">
-          <div className="space-y-2">
-            <h1 className="text-2xl font-semibold tracking-tight">Registrar conta SIP</h1>
-            <p className="text-sm text-muted">
-              Informe suas credenciais SIP para registrar no softphone.
-            </p>
+    <div className="flex h-full flex-col overflow-y-auto bg-background pt-safe pb-safe">
+      {addMode && (
+        <button
+          onClick={() => navigate(-1)}
+          className="press ml-3 mt-3 grid h-11 w-11 place-items-center rounded-full text-ink hover:bg-slate-100"
+          aria-label="Voltar"
+        >
+          <ArrowLeft size={22} />
+        </button>
+      )}
+      <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-6 py-8">
+        <div className="mb-8 animate-slide-up text-center">
+          <div className="mx-auto mb-4 grid h-16 w-16 animate-pop place-items-center rounded-[22px] bg-primary text-white shadow-lift">
+            <Phone size={30} strokeWidth={2.2} />
           </div>
+          <h1 className="text-3xl font-bold tracking-tight text-ink">{addMode ? 'Nova conta' : 'Echo'}</h1>
+          <p className="mt-1 text-base text-muted">
+            {addMode ? 'As outras contas continuam conectadas' : 'Entre com seu ramal para começar a ligar'}
+          </p>
+        </div>
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            <InputText
-              value={sipUser}
-              onChange={setSipUser}
-              placeholder="Usuário SIP"
-              icon={<UserIcon />}
-              name="sipUser"
-              autoComplete="username"
-            />
+        <form key={shakeKey} onSubmit={submit} className={`space-y-3 ${shakeKey ? 'animate-shake' : ''}`}>
+          <label className="block animate-slide-up [animation-delay:60ms]">
+            <span className="mb-1.5 block px-1 text-sm font-medium text-muted">Ramal</span>
+            <input className="field" value={user} onChange={(e) => setUser(e.target.value)} placeholder="Ex.: 1001" autoComplete="username" autoCapitalize="none" />
+          </label>
 
-            <InputPassword
-              value={sipPassword}
-              onChange={setSipPassword}
-              placeholder="Senha SIP"
-              icon={<LockIcon />}
-              name="sipPassword"
-              autoComplete="current-password"
-            />
-
-            <InputText
-              value={sipDomain}
-              onChange={setSipDomain}
-              placeholder="Domínio SIP"
-              icon={<GlobeIcon />}
-              name="sipDomain"
-              autoComplete="off"
-            />
-
-            <div className="border-t border-white/5 pt-4">
+          <label className="block animate-slide-up [animation-delay:120ms]">
+            <span className="mb-1.5 block px-1 text-sm font-medium text-muted">Senha</span>
+            <span className="relative block">
+              <input
+                className="field pr-12"
+                type={showPass ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Senha do ramal"
+                autoComplete="current-password"
+              />
               <button
                 type="button"
-                onClick={() => setShowAdvanced(!showAdvanced)}
-                className="flex w-full items-center justify-between text-sm text-muted transition-colors hover:text-text"
+                onClick={() => setShowPass((v) => !v)}
+                tabIndex={-1}
+                className="press absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-full text-muted hover:bg-slate-100"
+                aria-label={showPass ? 'Ocultar senha' : 'Mostrar senha'}
               >
-                <span>Opções Avançadas</span>
-                <ChevronDownIcon open={showAdvanced} />
+                {showPass ? <EyeOff size={19} /> : <Eye size={19} />}
               </button>
+            </span>
+          </label>
 
-              {showAdvanced && (
-                <div className="mt-4 max-h-64 space-y-4 overflow-y-auto pr-2 animate-in slide-in-from-top-2 duration-200">
-                  <div>
-                    <label htmlFor="port" className="mb-2 block text-xs font-medium text-text">
-                      Porta
-                    </label>
-                    <input
-                      id="port"
-                      type="number"
-                      min="1"
-                      max="65535"
-                      value={port}
-                      onChange={(e) => setPort(Number(e.target.value) || 5060)}
-                      className="h-12 w-full rounded-xl border border-[#1E293B] bg-background px-4 text-sm text-text transition focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/30"
-                      placeholder="5060"
-                    />
-                  </div>
+          <label className="block animate-slide-up [animation-delay:180ms]">
+            <span className="mb-1.5 block px-1 text-sm font-medium text-muted">Servidor</span>
+            <input
+              className="field"
+              value={server}
+              onChange={(e) => setServer(e.target.value)}
+              placeholder="pbx.suaempresa.com"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+            />
+          </label>
 
-                  <div>
-                    <label htmlFor="protocol" className="mb-2 block text-xs font-medium text-text">
-                      Método de Transporte
-                    </label>
-                    <Select
-                      value={protocol}
-                      onChange={(value) => setProtocol(value as SipTransportProtocol)}
-                      options={[
-                        { value: 'udp', label: 'UDP' },
-                        { value: 'tcp', label: 'TCP' },
-                        { value: 'wss', label: 'WSS' },
-                      ]}
-                      placeholder="Selecione o transporte"
-                      ariaLabel="Método de Transporte"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
+          {error && (
+            <p className="animate-fade-in rounded-2xl bg-danger-soft px-4 py-3 text-sm font-medium text-danger">{error}</p>
+          )}
 
-            <div className="pt-2">
-              <Button type="submit" variant="primary" disabled={!canSubmit || isSubmitting}>
-                {isSubmitting ? 'Registrando...' : 'Registrar'}
-              </Button>
-              {error ? <p className="mt-3 text-xs text-danger text-center">{error}</p> : null}
-            </div>
-          </form>
-        </Card>
+          <div className="animate-slide-up space-y-2 pt-2 [animation-delay:240ms]">
+            <button type="submit" disabled={!canSubmit} className="btn-primary w-full">
+              {busy ? <Loader2 size={20} className="animate-spin" /> : null}
+              {busy ? 'Conectando…' : addMode ? 'Adicionar conta' : 'Entrar'}
+            </button>
+            <button type="button" onClick={() => setAdvanced(true)} className="btn-ghost w-full text-sm text-muted">
+              <SlidersHorizontal size={17} />
+              Avançado · {protocol.toUpperCase()}
+              {portNum ? ` · ${portNum}` : ''}
+            </button>
+          </div>
+        </form>
       </div>
+
+      <Sheet open={advanced} onClose={() => setAdvanced(false)} title="Conexão">
+        <p className="mb-4 text-sm text-muted">Só mude se o seu provedor pedir.</p>
+        <span className="mb-2 block text-sm font-medium text-muted">Transporte</span>
+        <div className="mb-5 grid grid-cols-2 gap-2">
+          {TRANSPORTS.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              onClick={() => setProtocol(t.value)}
+              className={`press rounded-2xl border-2 px-4 py-3 text-left transition-colors ${
+                protocol === t.value ? 'border-primary bg-primary-soft' : 'border-line bg-surface'
+              }`}
+            >
+              <span className={`block font-semibold ${protocol === t.value ? 'text-primary' : 'text-ink'}`}>{t.label}</span>
+              <span className="text-xs text-muted">{t.hint}</span>
+            </button>
+          ))}
+        </div>
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-medium text-muted">Porta</span>
+          <input
+            className={`field ${portValid ? '' : 'border-danger focus:border-danger focus:ring-danger/15'}`}
+            value={port}
+            onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
+            onKeyDown={(e) => e.key === 'Enter' && setAdvanced(false)}
+            enterKeyHint="done"
+            placeholder={protocol === 'tls' ? '5061 (padrão)' : protocol === 'wss' ? '8089' : '5060 (padrão)'}
+            inputMode="numeric"
+          />
+        </label>
+        <button type="button" onClick={() => setAdvanced(false)} className="btn-primary mt-5 w-full">
+          Pronto
+        </button>
+      </Sheet>
     </div>
   )
 }
-
-

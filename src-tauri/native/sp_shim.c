@@ -1,0 +1,401 @@
+/*
+ * sp_shim.c: ver sp_shim.h.
+ *
+ * Melhorias sobre o antigo native/src/sip_engine.cpp (Electron):
+ *  - transportes criados uma vez e reaproveitados (antes vazava 1 por registro);
+ *  - outbound proxy com ;lr: INVITE/REFER seguem o mesmo transporte/porta do registro;
+ *  - TLS + SRTP, Opus/G.722 priorizados, AEC WebRTC + supressor de ruído;
+ *  - sound device fecha sozinho fora de chamada (economia de CPU/bateria);
+ *  - troca de rede (pjsua_handle_ip_change) para mobile;
+ *  - nenhum JSON montado à mão em C: eventos tipados vão para o Rust.
+ */
+#include "sp_shim.h"
+#include <pjsua-lib/pjsua.h>
+#include <stdio.h>
+#include <string.h>
+#ifdef __ANDROID__
+#  include <android/log.h>
+/* stdout é descartado no Android: manda o log do PJSIP para o logcat (tag "pjsip"). */
+static void android_log(int level, const char *data, int len)
+{
+    int prio = level <= 1 ? ANDROID_LOG_ERROR : level == 2 ? ANDROID_LOG_WARN : level == 3 ? ANDROID_LOG_INFO : ANDROID_LOG_DEBUG;
+    __android_log_print(prio, "pjsip", "%.*s", len, data);
+}
+#endif
+
+#define THIS_FILE "sp_shim"
+
+static sp_event_cb g_cb;
+static void *g_ud;
+static volatile int g_running;
+static volatile int g_muted;
+static pjsua_transport_id g_tp[3] = { PJSUA_INVALID_ID, PJSUA_INVALID_ID, PJSUA_INVALID_ID };
+
+#if defined(_MSC_VER)
+#  define SP_TLS __declspec(thread)
+#else
+#  define SP_TLS __thread
+#endif
+
+static int ensure_thread(void)
+{
+    static SP_TLS pj_thread_desc desc;
+    static SP_TLS pj_thread_t *th;
+    if (!g_running) return PJ_EINVALIDOP;
+    if (!pj_thread_is_registered()) {
+        pj_bzero(desc, sizeof(desc));
+        return pj_thread_register("sp", desc, &th);
+    }
+    return PJ_SUCCESS;
+}
+
+#define ENSURE() do { int _st = ensure_thread(); if (_st != PJ_SUCCESS) return _st; } while (0)
+
+static void pjstr_copy(char *dst, size_t len, const pj_str_t *s)
+{
+    if (!s || !s->ptr || s->slen <= 0) { dst[0] = '\0'; return; }
+    snprintf(dst, len, "%.*s", (int)s->slen, s->ptr);
+}
+
+static void emit(int kind, int call_id, int code, int extra, const char *text, const char *aux)
+{
+    sp_event ev;
+    if (!g_cb) return;
+    ev.kind = kind; ev.call_id = call_id; ev.code = code; ev.extra = extra;
+    ev.text = text ? text : ""; ev.aux = aux ? aux : "";
+    g_cb(g_ud, &ev);
+}
+
+/* --------------------------------------------------------------- áudio */
+
+static void connect_call_audio(pjsua_call_id call_id)
+{
+    pjsua_conf_port_id slot = pjsua_call_get_conf_port(call_id);
+    if (slot == PJSUA_INVALID_ID) return;
+    pjsua_conf_connect(slot, 0);
+    if (g_muted) pjsua_conf_disconnect(0, slot);
+    else         pjsua_conf_connect(0, slot);
+}
+
+void sp_set_mic_muted(int muted)
+{
+    pjsua_call_id ids[PJSUA_MAX_CALLS];
+    unsigned i, n = PJ_ARRAY_SIZE(ids);
+    g_muted = muted ? 1 : 0;
+    if (ensure_thread() != PJ_SUCCESS) return;
+    if (pjsua_enum_calls(ids, &n) != PJ_SUCCESS) return;
+    for (i = 0; i < n; ++i) {
+        pjsua_call_info ci;
+        if (pjsua_call_get_info(ids[i], &ci) == PJ_SUCCESS && ci.media_status == PJSUA_CALL_MEDIA_ACTIVE)
+            connect_call_audio(ids[i]);
+    }
+}
+
+/* --------------------------------------------------------------- callbacks */
+
+static void on_reg_state2(pjsua_acc_id acc_id, pjsua_reg_info *info)
+{
+    char reason[128] = "";
+    int code = 0, expires = 0;
+    PJ_UNUSED_ARG(acc_id);
+    if (info && info->cbparam) {
+        code = info->cbparam->code;
+        expires = info->cbparam->is_unreg ? 0 : (int)info->cbparam->expiration;
+        pjstr_copy(reason, sizeof(reason), &info->cbparam->reason);
+        if (code == 0 && info->cbparam->status != PJ_SUCCESS)
+            pj_strerror(info->cbparam->status, reason, sizeof(reason));
+    }
+    emit(SP_EV_REG, acc_id, code, expires, reason, NULL);
+}
+
+static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id, pjsip_rx_data *rdata)
+{
+    pjsua_call_info ci;
+    char remote[256] = "";
+    PJ_UNUSED_ARG(rdata);
+    if (pjsua_call_get_info(call_id, &ci) == PJ_SUCCESS)
+        pjstr_copy(remote, sizeof(remote), &ci.remote_info);
+    emit(SP_EV_INCOMING, call_id, acc_id, 0, remote, NULL);
+}
+
+static void on_call_state(pjsua_call_id call_id, pjsip_event *e)
+{
+    pjsua_call_info ci;
+    char remote[256] = "", reason[128] = "";
+    PJ_UNUSED_ARG(e);
+    if (pjsua_call_get_info(call_id, &ci) != PJ_SUCCESS) return;
+    pjstr_copy(remote, sizeof(remote), &ci.remote_info);
+    pjstr_copy(reason, sizeof(reason), &ci.last_status_text);
+    emit(SP_EV_CALL_STATE, call_id, (int)ci.state, (int)ci.last_status, remote, reason);
+}
+
+static void on_call_media_state(pjsua_call_id call_id)
+{
+    pjsua_call_info ci;
+    if (pjsua_call_get_info(call_id, &ci) != PJ_SUCCESS) return;
+    if (ci.media_status == PJSUA_CALL_MEDIA_ACTIVE)
+        connect_call_audio(call_id);
+    emit(SP_EV_MEDIA, call_id, (int)ci.media_status, 0, NULL, NULL);
+}
+
+static void on_call_transfer_status(pjsua_call_id call_id, int st_code, const pj_str_t *st_text,
+                                    pj_bool_t final_, pj_bool_t *p_cont)
+{
+    char text[128] = "";
+    PJ_UNUSED_ARG(p_cont);
+    pjstr_copy(text, sizeof(text), st_text);
+    emit(SP_EV_XFER, call_id, st_code, final_ ? 1 : 0, text, NULL);
+}
+
+static void on_dtmf_digit(pjsua_call_id call_id, int digit)
+{
+    emit(SP_EV_DTMF, call_id, digit, 0, NULL, NULL);
+}
+
+/* --------------------------------------------------------------- ciclo de vida */
+
+int sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_agent)
+{
+    pjsua_config cfg;
+    pjsua_logging_config log_cfg;
+    pjsua_media_config media_cfg;
+    pj_status_t st;
+
+    if (g_running) return PJ_SUCCESS;
+
+    st = pjsua_create();
+    if (st != PJ_SUCCESS) return st;
+
+    g_cb = cb; g_ud = user_data;
+
+    pjsua_config_default(&cfg);
+    cfg.max_calls = PJSUA_MAX_CALLS;
+    cfg.thread_cnt = 1;
+    if (user_agent) cfg.user_agent = pj_str((char *)user_agent);
+    cfg.cb.on_reg_state2 = &on_reg_state2;
+    cfg.cb.on_incoming_call = &on_incoming_call;
+    cfg.cb.on_call_state = &on_call_state;
+    cfg.cb.on_call_media_state = &on_call_media_state;
+    cfg.cb.on_call_transfer_status = &on_call_transfer_status;
+    cfg.cb.on_dtmf_digit = &on_dtmf_digit;
+
+    pjsua_logging_config_default(&log_cfg);
+    log_cfg.level = (unsigned)log_level;
+    log_cfg.console_level = (unsigned)log_level;
+    log_cfg.msg_logging = log_level >= 5 ? PJ_TRUE : PJ_FALSE;
+#ifdef __ANDROID__
+    log_cfg.cb = &android_log;
+#endif
+
+    pjsua_media_config_default(&media_cfg);
+    media_cfg.clock_rate = 16000;     /* banda larga; Opus/G.722 sem reamostragem extra */
+    media_cfg.snd_clock_rate = 0;     /* = clock_rate */
+    media_cfg.channel_count = 1;
+    media_cfg.audio_frame_ptime = 20;
+    media_cfg.no_vad = PJ_TRUE;       /* VAD corta início de fala */
+    media_cfg.ec_tail_len = 200;
+    media_cfg.ec_options = PJMEDIA_ECHO_WEBRTC | PJMEDIA_ECHO_USE_NOISE_SUPPRESSOR;
+    media_cfg.snd_auto_close_time = 1;/* libera o dispositivo de som fora de chamada */
+    media_cfg.thread_cnt = 1;
+
+    st = pjsua_init(&cfg, &log_cfg, &media_cfg);
+    if (st == PJ_SUCCESS) st = pjsua_start();
+    if (st != PJ_SUCCESS) {
+        pjsua_destroy();
+        g_cb = NULL; g_ud = NULL;
+        return st;
+    }
+    g_running = 1;
+
+    {
+        static const struct { const char *id; pj_uint8_t prio; } prio[] = {
+            { "opus", 250 }, { "G722", 240 }, { "PCMA", 230 }, { "PCMU", 220 },
+        };
+        unsigned i;
+        for (i = 0; i < PJ_ARRAY_SIZE(prio); ++i) {
+            pj_str_t id = pj_str((char *)prio[i].id);
+            pjsua_codec_set_priority(&id, prio[i].prio);
+        }
+    }
+    return PJ_SUCCESS;
+}
+
+void sp_destroy(void)
+{
+    if (!g_running) return;
+    if (ensure_thread() != PJ_SUCCESS) return;
+    pjsua_call_hangup_all();
+    g_running = 0;
+    pjsua_destroy();
+    g_tp[0] = g_tp[1] = g_tp[2] = PJSUA_INVALID_ID;
+    g_cb = NULL; g_ud = NULL;
+}
+
+int sp_is_running(void) { return g_running; }
+
+/* --------------------------------------------------------------- conta */
+
+static int get_transport(int kind, pjsua_transport_id *out)
+{
+    static const pjsip_transport_type_e types[3] = {
+        PJSIP_TRANSPORT_UDP, PJSIP_TRANSPORT_TCP, PJSIP_TRANSPORT_TLS
+    };
+    pjsua_transport_config tp_cfg;
+    pj_status_t st;
+    if (kind < 0 || kind > 2) return PJ_EINVAL;
+    if (g_tp[kind] != PJSUA_INVALID_ID) { *out = g_tp[kind]; return PJ_SUCCESS; }
+    pjsua_transport_config_default(&tp_cfg);
+    tp_cfg.port = 0;
+    st = pjsua_transport_create(types[kind], &tp_cfg, &g_tp[kind]);
+    if (st == PJ_SUCCESS) *out = g_tp[kind];
+    return st;
+}
+
+int sp_account_add(const sp_account_cfg *c, int *acc_id)
+{
+    static const char *tp_param[3] = { "", ";transport=tcp", ";transport=tls" };
+    char id[256], reg[256], proxy[256], port[16] = "";
+    pjsua_acc_config acc;
+    pjsua_transport_id tp;
+    pjsua_acc_id aid;
+    pj_status_t st;
+    int default_port;
+
+    ENSURE();
+    if (!c || !c->username || !c->domain || !acc_id) return PJ_EINVAL;
+    st = get_transport(c->transport, &tp);
+    if (st != PJ_SUCCESS) return st;
+
+    default_port = c->transport == SP_TP_TLS ? 5061 : 5060;
+    if (c->port > 0 && c->port != default_port) snprintf(port, sizeof(port), ":%d", c->port);
+
+    snprintf(id, sizeof(id), "sip:%s@%s", c->username, c->domain);
+    snprintf(reg, sizeof(reg), "sip:%s%s%s", c->domain, port, tp_param[c->transport]);
+    snprintf(proxy, sizeof(proxy), "sip:%s%s%s;lr", c->domain, port, tp_param[c->transport]);
+
+    if (c->stun && c->stun[0]) {
+        pj_str_t srv = pj_str((char *)c->stun);
+        pjsua_update_stun_servers(1, &srv, PJ_FALSE);
+    }
+
+    pjsua_acc_config_default(&acc);
+    acc.id = pj_str(id);
+    acc.reg_uri = pj_str(reg);
+    acc.proxy_cnt = 1;
+    acc.proxy[0] = pj_str(proxy);
+    acc.transport_id = tp;
+    acc.reg_timeout = c->reg_timeout > 0 ? (unsigned)c->reg_timeout : 300;
+    acc.reg_retry_interval = 30;
+    acc.reg_first_retry_interval = 5;
+    acc.register_on_acc_add = PJ_TRUE;
+
+    acc.cred_count = 1;
+    acc.cred_info[0].realm = pj_str("*");
+    acc.cred_info[0].scheme = pj_str("digest");
+    acc.cred_info[0].username = pj_str((char *)(c->auth_user && c->auth_user[0] ? c->auth_user : c->username));
+    acc.cred_info[0].data_type = PJSIP_CRED_DATA_PLAIN_PASSWD;
+    acc.cred_info[0].data = pj_str((char *)(c->password ? c->password : ""));
+
+    acc.use_srtp = c->srtp == 2 ? PJMEDIA_SRTP_MANDATORY : c->srtp == 1 ? PJMEDIA_SRTP_OPTIONAL : PJMEDIA_SRTP_DISABLED;
+    acc.srtp_secure_signaling = 0;
+
+    st = pjsua_acc_add(&acc, PJ_TRUE, &aid); /* pjsua copia a config */
+    if (st == PJ_SUCCESS) *acc_id = aid;
+    return st;
+}
+
+int sp_account_del(int acc_id) { ENSURE(); return pjsua_acc_del(acc_id); }
+
+int sp_account_set_registration(int acc_id, int renew)
+{
+    ENSURE();
+    return pjsua_acc_set_registration(acc_id, renew ? PJ_TRUE : PJ_FALSE);
+}
+
+/* --------------------------------------------------------------- chamadas */
+
+int sp_call_make(int acc_id, const char *uri, int *call_id)
+{
+    pj_str_t dst;
+    pjsua_call_id cid = PJSUA_INVALID_ID;
+    pj_status_t st;
+    ENSURE();
+    dst = pj_str((char *)uri);
+    st = pjsua_call_make_call(acc_id, &dst, NULL, NULL, NULL, &cid);
+    if (call_id) *call_id = cid;
+    return st;
+}
+
+int sp_call_answer(int call_id, int code) { ENSURE(); return pjsua_call_answer(call_id, (unsigned)code, NULL, NULL); }
+int sp_call_hangup(int call_id, int code) { ENSURE(); return pjsua_call_hangup(call_id, (unsigned)code, NULL, NULL); }
+
+int sp_call_dtmf(int call_id, const char *digits)
+{
+    pj_str_t d;
+    ENSURE();
+    d = pj_str((char *)digits);
+    return pjsua_call_dial_dtmf(call_id, &d);
+}
+
+int sp_call_xfer(int call_id, const char *uri)
+{
+    pj_str_t dst;
+    ENSURE();
+    dst = pj_str((char *)uri);
+    return pjsua_call_xfer(call_id, &dst, NULL);
+}
+
+int sp_call_xfer_replaces(int call_id, int dest_call_id)
+{
+    ENSURE();
+    return pjsua_call_xfer_replaces(call_id, dest_call_id, PJSUA_XFER_NO_REQUIRE_REPLACES, NULL);
+}
+
+int sp_call_hold(int call_id)   { ENSURE(); return pjsua_call_set_hold(call_id, NULL); }
+int sp_call_unhold(int call_id) { ENSURE(); return pjsua_call_reinvite(call_id, PJSUA_CALL_UNHOLD, NULL); }
+
+/* --------------------------------------------------------------- dispositivos */
+
+int sp_aud_dev_count(void)
+{
+    if (ensure_thread() != PJ_SUCCESS) return 0;
+    return (int)pjmedia_aud_dev_count();
+}
+
+int sp_aud_dev_info(int index, char *name, int name_len, int *input_count, int *output_count)
+{
+    pjmedia_aud_dev_info info;
+    pj_status_t st;
+    ENSURE();
+    st = pjmedia_aud_dev_get_info(index, &info);
+    if (st != PJ_SUCCESS) return st;
+    if (name && name_len > 0) snprintf(name, (size_t)name_len, "%s", info.name);
+    if (input_count) *input_count = (int)info.input_count;
+    if (output_count) *output_count = (int)info.output_count;
+    return PJ_SUCCESS;
+}
+
+int sp_set_snd_dev(int capture, int playback) { ENSURE(); return pjsua_set_snd_dev(capture, playback); }
+int sp_get_snd_dev(int *capture, int *playback) { ENSURE(); return pjsua_get_snd_dev(capture, playback); }
+
+/* --------------------------------------------------------------- rede */
+
+int sp_handle_ip_change(void)
+{
+    pjsua_ip_change_param p;
+    ENSURE();
+    pjsua_ip_change_param_default(&p);
+    p.restart_listener = PJ_TRUE;
+    p.restart_lis_delay = 100;
+    return pjsua_handle_ip_change(&p);
+}
+
+int sp_set_null_snd(void) { ENSURE(); return pjsua_set_null_snd_dev(); }
+
+void sp_strerror(int status, char *buf, int len)
+{
+    pj_str_t s;
+    if (!buf || len <= 0) return;
+    s = pj_strerror(status, buf, (pj_size_t)len);
+    if (s.slen < len) buf[s.slen] = '\0'; else buf[len - 1] = '\0';
+}

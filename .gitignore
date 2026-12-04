@@ -23,7 +23,14 @@ dist-ssr
 *.sln
 *.sw?
 
-dist-electron
 .env
 
 release
+# Tauri / Rust
+src-tauri/target
+src-tauri/gen/schemas
+
+# PJSIP (gerado por scripts/build-pjsip.sh)
+native/build
+native/out
+native/deps

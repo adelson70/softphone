@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PropsWithChildren } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { loadSipConfig, clearSipConfig } from '../config/sipConfigStore'
+import { loadAccounts, loadActiveId, clearSipConfig, toCredentials } from '../config/sipConfigStore'
 import { useSip } from './useSip'
 
 export function RequireRegistered({ children }: PropsWithChildren) {
@@ -11,11 +11,7 @@ export function RequireRegistered({ children }: PropsWithChildren) {
   const registrationAbortedRef = useRef(false)
   const [label, setLabel] = useState<string>('')
 
-  const isRegistered = sip.snapshot.connection === 'registered'
-
-  const isConnecting = useMemo(() => {
-    return sip.snapshot.connection === 'connecting' || sip.snapshot.connection === 'connected'
-  }, [sip.snapshot.connection])
+  const isRegistered = sip.isRegistered
 
   // Verificar se há chamada ativa (deve mostrar a UI mesmo se não estiver registrado ainda)
   const hasActiveCall = useMemo(() => {
@@ -37,26 +33,18 @@ export function RequireRegistered({ children }: PropsWithChildren) {
     startedRef.current = true
 
     ;(async () => {
-      const cfg = await loadSipConfig()
-      if (!cfg?.username || !cfg?.password || !cfg?.server) {
+      const list = await loadAccounts()
+      if (list.length === 0) {
         navigate('/')
         return
       }
-
-      setLabel(`${cfg.username}@${cfg.server}`)
+      const activeId = (await loadActiveId()) ?? list[0].id
+      const active = list.find((a) => a.id === activeId) ?? list[0]
+      setLabel(`${active.username}@${active.server}`)
 
       try {
-        // Verificar novamente se não foi cancelado antes de iniciar registro
-        if (registrationAbortedRef.current) {
-          return
-        }
-        await sip.connectAndRegister({
-          username: cfg.username,
-          password: cfg.password,
-          server: cfg.server,
-          port: cfg.port,
-          protocol: cfg.protocol,
-        })
+        if (registrationAbortedRef.current) return
+        await sip.restoreAccounts(list.map(toCredentials), activeId)
       } catch {
         // Só navegar para login se não foi explicitamente cancelado
         if (!registrationAbortedRef.current) {
@@ -65,27 +53,6 @@ export function RequireRegistered({ children }: PropsWithChildren) {
       }
     })()
   }, [shouldRenderChildren, navigate, sip])
-
-  // Polling para verificar estado quando estiver conectando (fallback caso eventos não cheguem)
-  useEffect(() => {
-    if (shouldRenderChildren) return
-    if (!isConnecting) return
-
-    const interval = setInterval(async () => {
-      // Se estiver usando backend nativo, tentar buscar snapshot diretamente
-      if (sip.isNativeBackend && window.sipNative) {
-        try {
-          // Se o módulo nativo diz que está registrado, o snapshot será atualizado pelo evento
-          // Não forçar atualização aqui para evitar loops
-          await window.sipNative.getSnapshot()
-        } catch {
-          // Ignorar erros no polling
-        }
-      }
-    }, 2000) // Verificar a cada 2 segundos (menos frequente para evitar spam)
-
-    return () => clearInterval(interval)
-  }, [shouldRenderChildren, isConnecting, sip])
 
   // Navegar para /discador quando uma chamada é iniciada (apenas uma vez)
   const hasNavigatedRef = useRef(false)
@@ -123,19 +90,19 @@ export function RequireRegistered({ children }: PropsWithChildren) {
 
   // Tela simples de “conectando”; evita renderizar páginas protegidas antes do registro.
   return (
-    <div className="h-screen overflow-hidden bg-background text-text">
-      <main className="mx-auto flex h-full max-w-2xl items-center justify-center px-4">
-        <div className="w-full max-w-md rounded-2xl border border-white/5 bg-card p-6">
-          <h1 className="text-lg font-semibold">Conectando...</h1>
-          <p className="mt-2 text-sm text-muted">
-            {label ? <>Registrando como <span className="text-text font-semibold">{label}</span>.</> : 'Carregando credenciais salvas...'}
-          </p>
-          <div className="mt-4 text-xs text-muted">
-            {isConnecting ? 'Abrindo conexão WebSocket…' : 'Iniciando…'}
-          </div>
+    <div className="flex h-full flex-col items-center justify-center bg-background px-8 pt-safe pb-safe text-center">
+      <div className="relative mb-6 grid place-items-center">
+        <span className="absolute h-16 w-16 animate-ring rounded-full bg-primary/25" />
+        <span className="relative h-16 w-16 animate-pop rounded-full bg-primary-soft" />
+      </div>
+      <h1 className="text-xl font-semibold text-ink">Conectando…</h1>
+      <p className="mt-1 text-sm text-muted">
+        {label ? <>Entrando como <span className="font-semibold text-ink">{label}</span></> : 'Carregando sua conta'}
+      </p>
+      <div className="mt-8 w-full max-w-xs">
           <button
             type="button"
-            className="mt-6 inline-flex h-10 w-full items-center justify-center rounded-xl border border-white/10 bg-background px-4 text-sm font-semibold text-text transition hover:bg-white/5"
+            className="btn-ghost w-full bg-surface text-sm shadow-soft"
             onClick={async () => {
               // Marcar que o registro foi cancelado
               registrationAbortedRef.current = true
@@ -163,8 +130,7 @@ export function RequireRegistered({ children }: PropsWithChildren) {
           >
             Voltar para o login
           </button>
-        </div>
-      </main>
+      </div>
     </div>
   )
 }

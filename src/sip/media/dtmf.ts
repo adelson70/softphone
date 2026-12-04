@@ -42,7 +42,7 @@ export function playLocalDtmfTone(key: string, durationMs = 150): void {
   osc2.frequency.value = f2
   
   // Reduz o volume para evitar som estridente (0.1 = 10% do volume máximo)
-  gain.gain.value = 0.06
+  gain.gain.value = 0.12
 
   osc1.connect(gain)
   osc2.connect(gain)

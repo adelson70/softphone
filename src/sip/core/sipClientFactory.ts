@@ -12,12 +12,13 @@ import type { SipTransportProtocol } from '../types'
 import type { ISipClient, SipClientEvents } from './sipClientInterface'
 import { SipClient } from './sipClient'
 import { NativeSipClient } from '../native/nativeSipClient'
+import { isTauri } from '../../platform/tauri'
 
 /**
  * Verifica se o módulo nativo está disponível
  */
 export function isNativeAvailable(): boolean {
-  return typeof window !== 'undefined' && 'sipNative' in window
+  return isTauri()
 }
 
 /**
@@ -55,7 +56,7 @@ export function createSipClient(
  * Verifica se o protocolo requer o módulo nativo
  */
 export function requiresNative(protocol: SipTransportProtocol): boolean {
-  return protocol === 'udp' || protocol === 'tcp'
+  return protocol === 'udp' || protocol === 'tcp' || protocol === 'tls'
 }
 
 /**
@@ -70,7 +71,7 @@ export function getAvailableBackends(): {
   
   const protocols: SipTransportProtocol[] = ['wss']
   if (native) {
-    protocols.push('udp', 'tcp')
+    protocols.push('udp', 'tcp', 'tls')
   }
 
   return {

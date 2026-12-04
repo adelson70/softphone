@@ -1,310 +1,137 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { TopBar } from '../components/ui/BarraSuperior'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Delete, Phone } from 'lucide-react'
 import { useSip } from '../sip/react/useSip'
-import { clearStorage } from '../services/servicoArmazenamento'
-import { IdleState } from '../components/chamadas/EstadoOcioso'
-import { EstablishedState } from '../components/chamadas/EstadoEstabelecido'
-import { OutgoingState } from '../components/chamadas/EstadoSaindo'
 import { setCurrentDialNumber } from '../sip/react/useCallHistory'
+import { obterContatos, type Contato } from '../services/servicoContatos'
+import { AppShell } from '../ui/AppShell'
+import { Keypad } from '../ui/Keypad'
+import { tap } from '../ui/haptics'
+
+const ALLOWED = /[^0-9+*#a-zA-Z@._-]/g
 
 export default function Discador() {
-  const navigate = useNavigate()
   const sip = useSip()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const [value, setValue] = useState('')
+  const [contacts, setContacts] = useState<Contato[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const clearTimer = useRef<number | null>(null)
 
-  const [valorDiscagem, setValorDiscagem] = useState('')
-  const [mostrarTeclado, setMostrarTeclado] = useState(false)
-  const [modalTransferenciaAberto, setModalTransferenciaAberto] = useState(false)
-  const [tipoTransferencia, setTipoTransferencia] = useState<'assisted' | 'blind' | null>(null)
-  const [destinoTransferencia, setDestinoTransferencia] = useState('')
-
-  const podeChamar = useMemo(() => valorDiscagem.trim().length > 0, [valorDiscagem])
-  const emChamada = sip.snapshot.callStatus !== 'idle'
-  const estaEstabelecido = sip.snapshot.callStatus === 'established'
-  const estaEntrando = sip.snapshot.callStatus === 'incoming'
-  const estaSaindo = sip.snapshot.callStatus === 'dialing' || sip.snapshot.callStatus === 'ringing'
-
-  // Log de mudanças de estado
   useEffect(() => {
-    const renderizando = estaEstabelecido ? 'EstablishedState' : estaSaindo ? 'OutgoingState' : 'IdleState'
-    console.log('[Discador] Estado da chamada mudou:', {
-      callStatus: sip.snapshot.callStatus,
-      callDirection: sip.snapshot.callDirection,
-      remoteUri: sip.snapshot.remoteUri || 'vazio',
-      connection: sip.snapshot.connection,
-      emChamada,
-      estaEstabelecido,
-      estaEntrando,
-      estaSaindo,
-      valorDiscagem,
-      renderizando,
-      snapshot: { ...sip.snapshot },
-      timestamp: new Date().toISOString()
-    })
-  }, [sip.snapshot.callStatus, sip.snapshot.callDirection, sip.snapshot.remoteUri, sip.snapshot.connection, emChamada, estaEstabelecido, estaEntrando, estaSaindo, valorDiscagem])
+    obterContatos().then(setContacts).catch(() => {})
+  }, [])
 
-  const numeroContatoEstabelecido = useMemo(() => {
-    if (!estaEstabelecido) return null
-    if (sip.snapshot.callDirection === 'incoming') {
-      return sip.snapshot.incoming?.user ?? sip.snapshot.incoming?.uri ?? ''
-    }
-    // Para chamadas saindo, usar remoteUri do snapshot se disponível, senão usar valorDiscagem
-    return sip.snapshot.remoteUri || valorDiscagem || ''
-  }, [estaEstabelecido, sip.snapshot.callDirection, sip.snapshot.incoming, sip.snapshot.remoteUri, valorDiscagem])
-
-  const nomeContatoEstabelecido = useMemo(() => {
-    if (!estaEstabelecido) return undefined
-    if (sip.snapshot.callDirection === 'incoming') {
-      return sip.snapshot.incoming?.displayName ?? undefined
-    }
-    return undefined
-  }, [estaEstabelecido, sip.snapshot.callDirection, sip.snapshot.incoming])
-
-  // Suporte a query param ?number=XXX para pré-preencher número
+  // ?number=... vindo de Recentes/Contatos
   useEffect(() => {
-    const parametroNumero = searchParams.get('number')
-    if (parametroNumero) {
-      setValorDiscagem(parametroNumero)
-      setSearchParams({}, { replace: true }) // Remove o param após usar
+    const n = params.get('number')
+    if (n) {
+      setValue(n)
+      setParams({}, { replace: true })
     }
-  }, [searchParams, setSearchParams])
+  }, [params, setParams])
 
-  function adicionarTecla(tecla: string) {
-    setValorDiscagem((prev) => (prev + tecla).slice(0, 128))
-  }
+  const match = useMemo(() => {
+    const v = value.trim()
+    if (!v) return null
+    return contacts.find((c) => c.number === v) ?? null
+  }, [contacts, value])
 
-  function lidarComMudancaDiscagem(proximo: string) {
-    setValorDiscagem(proximo.slice(0, 128))
-  }
+  const busy = sip.snapshot.callStatus !== 'idle'
 
-  async function lidarComChamada() {
-    if (!podeChamar) return
-    setCurrentDialNumber(valorDiscagem) // Armazena o número para o histórico
-    await sip.startCall(valorDiscagem)
-  }
-
-  async function lidarComDesligar() {
+  async function call() {
+    const target = value.trim()
+    if (!target || busy) return
+    tap(15)
+    setError(null)
+    setCurrentDialNumber(target)
     try {
-      await sip.hangup()
-    } catch (error) {
-      console.error('Erro ao encerrar chamada:', error)
+      await sip.startCall(target)
+      setValue('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Não foi possível ligar')
     }
   }
 
-  function lidarComAlternarMudo() {
-    try {
-      sip.toggleMute()
-    } catch (error) {
-      console.error('Erro ao alternar mudo:', error)
-    }
+  const backDown = () => {
+    clearTimer.current = window.setTimeout(() => {
+      tap(25)
+      setValue('')
+      clearTimer.current = null
+    }, 500)
+  }
+  const backUp = () => {
+    if (clearTimer.current === null) return
+    window.clearTimeout(clearTimer.current)
+    clearTimer.current = null
+    tap()
+    setValue((v) => v.slice(0, -1))
   }
 
-  function lidarComAlternarTeclado() {
-    setMostrarTeclado((prev) => !prev)
-  }
-
-  function lidarComCliqueDiscador() {
-    navigate('/discador')
-  }
-
-  function lidarComCliqueHistorico() {
-    navigate('/historico')
-  }
-
-  function lidarComCliqueContatos() {
-    navigate('/contatos')
-  }
-
-  function lidarComAbrirTransferencia() {
-    setTipoTransferencia(null)
-    setDestinoTransferencia('')
-    setModalTransferenciaAberto(true)
-  }
-
-  function lidarComFecharTransferencia() {
-    setModalTransferenciaAberto(false)
-    setTipoTransferencia(null)
-    setDestinoTransferencia('')
-  }
-
-  async function lidarComConfirmarTransferencia() {
-    if (!tipoTransferencia || !destinoTransferencia.trim()) return
-
-    try {
-      if (tipoTransferencia === 'assisted') {
-        await sip.transferAttended(destinoTransferencia.trim())
-      } else {
-        await sip.transferBlind(destinoTransferencia.trim())
-      }
-      lidarComFecharTransferencia()
-    } catch (error) {
-      console.error('Erro ao transferir chamada:', error)
-    }
-  }
-
-  async function lidarComSair() {
-    // Limpa credenciais/config no store para não auto-reconectar
-    await clearStorage().catch(() => {})
-
-    // Não bloqueia a navegação caso o SIP demore/trave ao desconectar (ex.: durante chamada)
-    if (sip.snapshot.callStatus !== 'idle') {
-      void sip.hangup().catch(() => {})
-    }
-    void sip.unregisterAndDisconnect().catch(() => {})
-    navigate('/')
-  }
-
-
-  const conectadoComo = sip.snapshot.identity
-    ? `${sip.snapshot.identity.username}@${sip.snapshot.identity.domain}`
-    : ''
+  const size = value.length > 14 ? 'text-[26px]' : value.length > 10 ? 'text-[32px]' : 'text-[40px]'
 
   return (
-    <div className="h-screen overflow-hidden bg-background text-text">
-      {/* Modal de Transferência */}
-      {modalTransferenciaAberto && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="mx-4 w-full max-w-sm rounded-2xl border border-white/10 bg-background p-6 shadow-xl">
-            <h3 className="mb-4 text-lg font-semibold text-text">Transferir Chamada</h3>
+    <AppShell title="Teclado">
+      <div className="flex h-full flex-col">
+        <div className="flex flex-1 flex-col items-center justify-end px-6 pb-4">
+          <input
+            value={value}
+            onChange={(e) => setValue(e.target.value.replace(ALLOWED, '').slice(0, 64))}
+            onKeyDown={(e) => e.key === 'Enter' && call()}
+            inputMode="none"
+            placeholder="Digite o número"
+            aria-label="Número"
+            className={`w-full bg-transparent text-center font-light tracking-wide text-ink caret-primary outline-none transition-all
+              placeholder:text-[22px] placeholder:font-normal placeholder:text-muted/60 ${size}`}
+          />
+          <p className={`h-6 text-sm font-medium transition-opacity ${match || error ? 'opacity-100' : 'opacity-0'} ${error ? 'text-danger' : 'text-primary'}`}>
+            {error ?? match?.name ?? ''}
+          </p>
+          {sip.snapshot.lastError && !busy && !error && (
+            <p className="animate-fade-in text-sm text-muted">Última chamada: {sip.snapshot.lastError}</p>
+          )}
+        </div>
 
-            {!tipoTransferencia ? (
-              <>
-                <p className="mb-4 text-sm text-muted">
-                  Escolha o tipo de transferência:
-                </p>
-                <div className="mb-4 flex flex-col gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setTipoTransferencia('assisted')}
-                    className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-medium text-text transition-colors hover:bg-white/10"
-                  >
-                    Transferência Assistida
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTipoTransferencia('blind')}
-                    className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-medium text-text transition-colors hover:bg-white/10"
-                  >
-                    Transferência Cega
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={lidarComFecharTransferencia}
-                  className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-medium text-text transition-colors hover:bg-white/10"
-                >
-                  Cancelar
-                </button>
-              </>
-            ) : (
-              <>
-                <p className="mb-4 text-sm text-muted">
-                  {tipoTransferencia === 'assisted'
-                    ? 'Digite o número ou extensão para transferência assistida:'
-                    : 'Digite o número ou extensão para transferência cega:'}
-                </p>
-                <input
-                  type="text"
-                  value={destinoTransferencia}
-                  onChange={(e) => setDestinoTransferencia(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      void lidarComConfirmarTransferencia()
-                    } else if (e.key === 'Escape') {
-                      lidarComFecharTransferencia()
-                    }
-                  }}
-                  placeholder="Número destino"
-                  autoFocus
-                  className="mb-4 h-12 w-full rounded-xl border border-white/10 bg-background px-4 text-text placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
-                />
-                <div className="flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTipoTransferencia(null)
-                      setDestinoTransferencia('')
-                    }}
-                    className="flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-medium text-text transition-colors hover:bg-white/10"
-                  >
-                    Voltar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void lidarComConfirmarTransferencia()}
-                    disabled={!destinoTransferencia.trim()}
-                    className="flex-1 rounded-xl bg-primary px-4 py-3 text-sm font-medium text-background transition-colors hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    Transferir
-                  </button>
-                </div>
-              </>
-            )}
+        <div className="pb-4">
+          <Keypad onKey={(k) => setValue((v) => (v + k).slice(0, 64))} />
+
+          <div className="mx-auto mt-5 grid w-fit grid-cols-3 items-center gap-x-6">
+            <button
+              onClick={() => {
+                tap(20)
+                setValue('')
+                setError(null)
+              }}
+              aria-label="Limpar número"
+              className={`press grid h-[76px] w-[76px] place-items-center rounded-full text-2xl font-semibold text-muted transition-opacity hover:bg-slate-100 ${
+                value ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
+            >
+              C
+            </button>
+            <button
+              onClick={call}
+              disabled={!value.trim() || busy}
+              aria-label="Ligar"
+              className="press grid h-[76px] w-[76px] place-items-center rounded-full bg-success text-white shadow-call transition
+                hover:brightness-110 disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none"
+            >
+              <Phone size={30} fill="currentColor" strokeWidth={0} />
+            </button>
+            <button
+              onPointerDown={backDown}
+              onPointerUp={backUp}
+              onPointerLeave={() => clearTimer.current && window.clearTimeout(clearTimer.current)}
+              aria-label="Apagar (segure para limpar)"
+              className={`press grid h-[76px] w-[76px] place-items-center rounded-full text-muted transition-opacity hover:bg-slate-100 ${
+                value ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
+            >
+              <Delete size={26} />
+            </button>
           </div>
         </div>
-      )}
-      {!estaEntrando && (
-        <TopBar
-          onDialerClick={lidarComCliqueDiscador}
-          onHistoryClick={lidarComCliqueHistorico}
-          onContactsClick={lidarComCliqueContatos}
-          onLogout={lidarComSair}
-          active="dialer"
-        />
-      )}
-
-      <main className="mx-auto flex h-full min-h-0 max-w-2xl flex-col overflow-hidden px-4 pb-6 pt-24">
-        {/* Status centralizado no topo (não atrapalha o input) */}
-        {!emChamada ? (
-          <div className="fixed top-16 left-1/2 z-30 -translate-x-1/2 text-center">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-background/80 px-3 py-2 text-xs text-text backdrop-blur">
-              <span className="h-2.5 w-2.5 rounded-full bg-success" aria-hidden="true" />
-              <span className="font-semibold">{conectadoComo || 'Conectado'}</span>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Renderização dinâmica dos estados */}
-        {estaEstabelecido ? (
-         <EstablishedState
-          callDurationSec={sip.callDurationSec}
-          contactNumber={numeroContatoEstabelecido || ''}
-          contactName={nomeContatoEstabelecido}
-          speakerOn={sip.speakerOn}
-          onToggleSpeaker={sip.toggleSpeaker}
-          showKeypad={mostrarTeclado}
-          onToggleKeypad={lidarComAlternarTeclado}
-          onTransferOpen={lidarComAbrirTransferencia}
-          onToggleMute={lidarComAlternarMudo}
-          onSendDtmf={(k) => sip.sendDtmf(k, { playLocal: true, sendRemote: true })}
-          onHangup={() => void lidarComDesligar()}
-          isMuted={sip.snapshot.muted ?? false}
-        />
-        ) : estaSaindo ? (
-          <OutgoingState
-            dialValue={sip.snapshot.remoteUri || valorDiscagem}
-            callStatus={sip.snapshot.callStatus === 'dialing' ? 'dialing' : 'ringing'}
-            onHangup={() => void sip.hangup()}
-          />
-        ) : (
-          <IdleState
-            dialValue={valorDiscagem}
-            onDialChange={lidarComMudancaDiscagem}
-            onKeyPress={(k) => {
-              adicionarTecla(k)
-              sip.sendDtmf(k, { playLocal: true, sendRemote: false })
-            }}
-            onCall={lidarComChamada}
-            onHangup={lidarComDesligar}
-            canCall={podeChamar}
-            inCall={emChamada}
-            isRegistered={sip.snapshot.connection === 'registered'}
-            showKeypad={true}
-          />
-        )}
-          
-      </main>
-    </div>
+      </div>
+    </AppShell>
   )
 }

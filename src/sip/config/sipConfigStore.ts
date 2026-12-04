@@ -1,26 +1,95 @@
-import type { SipConfig } from '../../../electron/store'
+import type { SipCredentials, SipTransportProtocol } from '../types'
 import { getStorage, setStorage, deleteStorage } from '../../services/servicoArmazenamento'
 
-const SIP_KEY = 'sip'
+export interface SipConfig {
+  username: string
+  password: string
+  server: string
+  status: 'online' | 'offline'
+  port?: number
+  protocol?: SipTransportProtocol
+}
 
-export async function loadSipConfig(): Promise<SipConfig | null> {
+/** Conta salva no aparelho. */
+export type SavedAccount = SipConfig & { id: string }
+
+const ACCOUNTS_KEY = 'sip_accounts'
+const ACTIVE_KEY = 'sip_active'
+const LEGACY_KEY = 'sip'
+
+export function accountId(cfg: Pick<SipConfig, 'username' | 'server'>): string {
+  return `${cfg.username.trim()}@${cfg.server.trim()}`
+}
+
+export function toCredentials(a: SavedAccount): SipCredentials {
+  return { id: a.id, username: a.username, password: a.password, server: a.server, port: a.port, protocol: a.protocol }
+}
+
+function valid(cfg: unknown): cfg is SipConfig {
+  return !!cfg && typeof cfg === 'object' && 'username' in cfg && 'password' in cfg && 'server' in cfg
+}
+
+export async function loadAccounts(): Promise<SavedAccount[]> {
   try {
-    const cfg = await getStorage<SipConfig>(SIP_KEY)
-    if (!cfg || typeof cfg !== 'object') return null
-    if (!('username' in cfg) || !('password' in cfg) || !('server' in cfg)) return null
-    return cfg
+    const list = await getStorage<SavedAccount[]>(ACCOUNTS_KEY)
+    if (Array.isArray(list)) return list.filter(valid)
+    // Migra a conta única das versões anteriores.
+    const legacy = await getStorage<SipConfig>(LEGACY_KEY)
+    if (valid(legacy)) {
+      const migrated = [{ ...legacy, id: accountId(legacy) }]
+      await setStorage(ACCOUNTS_KEY, migrated)
+      await deleteStorage(LEGACY_KEY)
+      return migrated
+    }
   } catch {
-    return null
+    /* armazenamento indisponível */
+  }
+  return []
+}
+
+export async function loadActiveId(): Promise<string | null> {
+  return (await getStorage<string>(ACTIVE_KEY).catch(() => null)) ?? null
+}
+
+export async function saveActiveId(id: string): Promise<void> {
+  await setStorage(ACTIVE_KEY, id)
+}
+
+/** Insere ou atualiza (mesmo id) uma conta. */
+export async function saveAccount(cfg: SipConfig, makeActive = false): Promise<SavedAccount> {
+  const acc: SavedAccount = { ...cfg, id: accountId(cfg) }
+  const list = await loadAccounts()
+  const i = list.findIndex((a) => a.id === acc.id)
+  if (i >= 0) list[i] = acc
+  else list.push(acc)
+  await setStorage(ACCOUNTS_KEY, list)
+  if (makeActive || list.length === 1) await saveActiveId(acc.id)
+  return acc
+}
+
+export async function removeAccount(id: string): Promise<void> {
+  const list = (await loadAccounts()).filter((a) => a.id !== id)
+  await setStorage(ACCOUNTS_KEY, list)
+  if ((await loadActiveId()) === id) {
+    if (list[0]) await saveActiveId(list[0].id)
+    else await deleteStorage(ACTIVE_KEY)
   }
 }
 
+/** Conta ativa (ou a primeira). */
+export async function loadSipConfig(): Promise<SavedAccount | null> {
+  const list = await loadAccounts()
+  const active = await loadActiveId()
+  return list.find((a) => a.id === active) ?? list[0] ?? null
+}
+
 export async function saveSipConfig(next: SipConfig): Promise<void> {
-  await setStorage(SIP_KEY, next)
+  await saveAccount(next, true)
 }
 
+/** Remove todas as contas do aparelho. */
 export async function clearSipConfig(): Promise<void> {
-  // Remove completamente as credenciais do cache
-  await deleteStorage(SIP_KEY)
+  await deleteStorage(ACCOUNTS_KEY)
+  await deleteStorage(ACTIVE_KEY)
+  await deleteStorage(LEGACY_KEY)
 }
-
-

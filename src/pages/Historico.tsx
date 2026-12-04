@@ -1,277 +1,201 @@
-import { useEffect, useState, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { TopBar } from '../components/ui/BarraSuperior'
-import { Card } from '../components/ui/Cartao'
+import { Clock, Grid3x3, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Trash2, UserPlus } from 'lucide-react'
 import { useSip } from '../sip/react/useSip'
-import { clearStorage } from '../services/servicoArmazenamento'
-import { getCallHistory, clearCallHistory, type CallHistoryEntry } from '../services/servicoHistorico'
-import { CallHistoryTable } from '../components/historico/TabelaHistoricoChamadas'
-import { addContact } from '../services/servicoContatos'
-import { AddContactModal } from '../components/contacts/ModalAdicionarContato'
+import { setCurrentDialNumber } from '../sip/react/useCallHistory'
+import { excluirEntradaChamada, limparHistoricoChamadas, obterHistoricoChamadas, type EntradaHistoricoChamadas } from '../services/servicoHistorico'
+import { adicionarContato, obterContatos, type Contato } from '../services/servicoContatos'
+import { AppShell } from '../ui/AppShell'
+import { Avatar } from '../ui/Avatar'
+import { Sheet, SheetAction } from '../ui/Sheet'
+import { tap } from '../ui/haptics'
 
-function TrashIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
+type Entry = EntradaHistoricoChamadas
+
+function when(ts: number) {
+  const d = new Date(ts)
+  const today = new Date()
+  const yesterday = new Date(Date.now() - 86400000)
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  if (d.toDateString() === today.toDateString()) return time
+  if (d.toDateString() === yesterday.toDateString()) return `Ontem, ${time}`
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })
 }
 
-function SearchIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="11" cy="11" r="8" stroke="currentColor" strokeWidth="2" />
-      <path d="m21 21-4.35-4.35" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  )
+function duration(sec?: number) {
+  if (!sec) return ''
+  const m = Math.floor(sec / 60)
+  return m ? `${m} min ${sec % 60}s` : `${sec}s`
 }
 
-function ClearIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M18 6L6 18M6 6l12 12"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
+const missed = (e: Entry) => e.direction === 'incoming' && (e.status === 'missed' || e.status === 'rejected')
+
+function StatusIcon({ e }: { e: Entry }) {
+  if (missed(e)) return <PhoneMissed size={14} className="text-danger" />
+  if (e.direction === 'incoming') return <PhoneIncoming size={14} className="text-success" />
+  return <PhoneOutgoing size={14} className={e.status === 'failed' ? 'text-muted' : 'text-primary'} />
 }
 
 export default function Historico() {
-  const navigate = useNavigate()
   const sip = useSip()
-  const [history, setHistory] = useState<CallHistoryEntry[]>([])
-  const [loading, setLoading] = useState(true)
-  const [searchQuery, setSearchQuery] = useState('')
-  const isFirstLoadRef = useRef(true)
-  const [addContactModalOpen, setAddContactModalOpen] = useState(false)
-  const [contactToAdd, setContactToAdd] = useState<{ number: string; name?: string } | null>(null)
+  const navigate = useNavigate()
+  const [items, setItems] = useState<Entry[]>([])
+  const [contacts, setContacts] = useState<Contato[]>([])
+  const [filter, setFilter] = useState<'all' | 'missed'>('all')
+  const [selected, setSelected] = useState<Entry | null>(null)
+  const [confirmClear, setConfirmClear] = useState(false)
 
-  function handleCall(number: string) {
-    // Se não houver chamada ativa, navega para o discador com o número pré-preenchido
-    if (sip.snapshot.callStatus === 'idle') {
-      navigate(`/discador?number=${encodeURIComponent(number)}`)
-    } else {
-      // Se houver chamada ativa, apenas navega (usuário pode encerrar e ligar depois)
-      navigate('/discador')
-    }
-  }
-
-  async function handleClearHistory() {
-    if (window.confirm('Tem certeza que deseja limpar todo o histórico de chamadas?')) {
-      await clearCallHistory()
-      setHistory([])
-      setSearchQuery('')
-    }
-  }
-
-  function handleAddContact(number: string, name?: string) {
-    setContactToAdd({ number, name })
-    setAddContactModalOpen(true)
-  }
-
-  async function handleSaveContact(contactName: string, contactNumber: string) {
-    await addContact(contactName, contactNumber)
-  }
-
-  // Filtro de pesquisa
-  const filteredHistory = useMemo(() => {
-    if (!searchQuery.trim()) {
-      return history
-    }
-
-    const query = searchQuery.toLowerCase().trim()
-    return history.filter((entry) => {
-      const name = (entry.displayName || entry.number).toLowerCase()
-      const number = entry.number.toLowerCase()
-      return name.includes(query) || number.includes(query)
-    })
-  }, [history, searchQuery])
-
-  useEffect(() => {
-    async function loadHistory() {
-      // Só mostra loading na primeira carga
-      if (isFirstLoadRef.current) {
-        setLoading(true)
-      }
-      try {
-        const entries = await getCallHistory()
-        setHistory(entries)
-      } catch (error) {
-        console.error('Erro ao carregar histórico:', error)
-      } finally {
-        if (isFirstLoadRef.current) {
-          setLoading(false)
-          isFirstLoadRef.current = false
-        }
-      }
-    }
-    void loadHistory()
-
-    // Atualiza o histórico periodicamente (a cada 5 segundos) para pegar novas chamadas
-    const interval = setInterval(() => {
-      void loadHistory()
-    }, 5000)
-
-    return () => clearInterval(interval)
+  const load = useCallback(() => {
+    obterHistoricoChamadas().then((h) => setItems([...h].sort((a, b) => b.startTime - a.startTime))).catch(() => {})
+    obterContatos().then(setContacts).catch(() => {})
   }, [])
 
+  useEffect(load, [load])
+  // Atualiza ao terminar uma chamada.
+  useEffect(() => {
+    if (sip.snapshot.callStatus === 'idle') load()
+  }, [sip.snapshot.callStatus, load])
 
-  const isIncoming = sip.snapshot.callStatus === 'incoming'
+  const nameOf = useMemo(() => {
+    const map = new Map(contacts.map((c) => [c.number, c.name]))
+    return (e: Entry) => map.get(e.number) || e.displayName || e.number
+  }, [contacts])
+
+  const list = filter === 'missed' ? items.filter(missed) : items
+
+  async function call(number: string) {
+    tap(15)
+    setSelected(null)
+    setCurrentDialNumber(number)
+    await sip.startCall(number).catch(() => {})
+  }
 
   return (
-    <div className="h-screen overflow-hidden bg-background text-text">
-      {!isIncoming && (
-        <TopBar
-          active="history"
-          onDialerClick={() => navigate('/discador')}
-          onHistoryClick={() => navigate('/historico')}
-          onContactsClick={() => navigate('/contatos')}
-          onLogout={() => {
-            void clearStorage().catch(() => {})
-            void sip.unregisterAndDisconnect().catch(() => {})
-            navigate('/')
-          }}
-        />
-      )}
-
-      <main className="mx-auto h-full max-w-6xl px-4 pb-6 pt-16">
-        <div className="flex items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">Histórico</h1>
-            <p className="text-xs text-muted">
-              {history.length === 0
-                ? 'Nenhuma chamada registrada'
-                : searchQuery
-                  ? `${filteredHistory.length} de ${history.length} ${history.length === 1 ? 'chamada' : 'chamadas'}`
-                  : `${history.length} ${history.length === 1 ? 'chamada' : 'chamadas'} registrada${history.length === 1 ? '' : 's'}`}
-            </p>
-          </div>
-
-          {history.length > 0 && (
+    <AppShell
+      title="Recentes"
+      action={
+        items.length > 0 && (
+          <button onClick={() => setConfirmClear(true)} className="press grid h-10 w-10 place-items-center rounded-full text-muted hover:bg-slate-100" aria-label="Limpar histórico">
+            <Trash2 size={20} />
+          </button>
+        )
+      }
+    >
+      <div className="flex h-full flex-col">
+        <div className="flex gap-2 px-5 pb-3">
+          {(['all', 'missed'] as const).map((f) => (
             <button
-              type="button"
-              onClick={handleClearHistory}
-              className="inline-flex items-center gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs font-semibold text-danger transition-colors hover:bg-danger/20 hover:border-danger/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-              aria-label="Limpar histórico"
-              title="Limpar histórico"
+              key={f}
+              onClick={() => setFilter(f)}
+              className={`press rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                filter === f ? 'bg-ink text-white' : 'bg-surface text-muted shadow-soft'
+              }`}
             >
-              <TrashIcon />
-              <span>Limpar</span>
+              {f === 'all' ? 'Todas' : 'Perdidas'}
             </button>
-          )}
+          ))}
         </div>
 
-        {/* Campo de pesquisa */}
-        {history.length > 0 && (
-          <div className="mt-4">
-            <div className="relative">
-              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-                <SearchIcon />
-              </div>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Pesquisar por nome, número..."
-                className="w-full rounded-xl border border-white/10 bg-background py-2 pl-10 pr-10 text-xs text-text placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute inset-y-0 right-0 flex items-center pr-3 text-muted hover:text-text transition-colors"
-                  aria-label="Limpar pesquisa"
-                >
-                  <ClearIcon />
-                </button>
-              )}
-            </div>
+        {list.length === 0 ? (
+          <div className="flex flex-1 animate-fade-in flex-col items-center justify-center px-10 text-center">
+            <span className="mb-4 grid h-20 w-20 place-items-center rounded-full bg-primary-soft text-primary">
+              <Clock size={34} />
+            </span>
+            <p className="text-lg font-semibold text-ink">{filter === 'missed' ? 'Nenhuma chamada perdida' : 'Nenhuma chamada ainda'}</p>
+            <p className="mt-1 text-sm text-muted">Suas ligações aparecem aqui.</p>
           </div>
+        ) : (
+          <ul className="no-scrollbar flex-1 overflow-y-auto px-3 pb-4">
+            {list.map((e, i) => (
+              <li key={e.id} className="animate-slide-up" style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}>
+                <div className="flex items-center gap-3 rounded-2xl px-2 py-2.5 transition-colors active:bg-slate-100">
+                  <button onClick={() => setSelected(e)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <Avatar name={nameOf(e)} />
+                    <span className="min-w-0 flex-1">
+                      <span className={`block truncate text-base font-semibold ${missed(e) ? 'text-danger' : 'text-ink'}`}>{nameOf(e)}</span>
+                      <span className="flex items-center gap-1.5 text-sm text-muted">
+                        <StatusIcon e={e} />
+                        {when(e.startTime)}
+                        {e.duration ? ` · ${duration(e.duration)}` : ''}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => call(e.number)}
+                    aria-label={`Ligar para ${nameOf(e)}`}
+                    className="press grid h-11 w-11 place-items-center rounded-full bg-success-soft text-success"
+                  >
+                    <Phone size={19} fill="currentColor" strokeWidth={0} />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
+      </div>
 
-        <Card className="mt-4 border border-white/5 p-4">
-          {loading ? (
-            <div className="flex items-center justify-center py-12">
-              <p className="text-xs text-muted">Carregando histórico...</p>
-            </div>
-          ) : history.length === 0 ? (
-            <div className="space-y-2 py-8 text-center">
-              <h2 className="text-xs font-semibold text-text">Sem chamadas</h2>
-              <p className="text-xs text-muted">
-                O histórico de chamadas aparecerá aqui quando você fizer ou receber chamadas.
+      <Sheet open={!!selected} onClose={() => setSelected(null)}>
+        {selected && (
+          <>
+            <div className="mb-4 flex flex-col items-center text-center">
+              <Avatar name={nameOf(selected)} size={72} className="mb-3 animate-pop" />
+              <p className="text-xl font-bold text-ink">{nameOf(selected)}</p>
+              <p className="text-sm text-muted">
+                {selected.number} · {when(selected.startTime)}
               </p>
             </div>
-          ) : filteredHistory.length === 0 ? (
-            <div className="flex items-center justify-center py-12 text-center">
-              <p className="text-xs text-muted">Nenhuma chamada encontrada para "{searchQuery}"</p>
-            </div>
-          ) : (
-            <div
-              className="scrollable-table-container"
-              style={{ maxHeight: 'calc(100vh - 240px)' }}
-            >
-              <style>{`
-                .scrollable-table-container {
-                  overflow-y: auto;
-                  overflow-x: hidden;
-                  border-radius: 1rem;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar {
-                  width: 4px;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar-track {
-                  background: transparent;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar-thumb {
-                  background: rgba(255, 255, 255, 0.15);
-                  border-radius: 2px;
-                  transition: background 0.2s ease;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar-thumb:hover {
-                  background: rgba(255, 255, 255, 0.25);
-                }
-                
-                .scrollable-table-container {
-                  scrollbar-width: thin;
-                  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
-                }
-              `}</style>
-              <div className="pb-4">
-                <CallHistoryTable 
-                  entries={filteredHistory} 
-                  onCall={handleCall}
-                  onAddContact={handleAddContact}
-                />
-              </div>
-            </div>
-          )}
-        </Card>
-      </main>
+            <SheetAction icon={<Phone size={20} />} label="Ligar" tone="primary" onClick={() => call(selected.number)} />
+            <SheetAction
+              icon={<Grid3x3 size={20} />}
+              label="Editar antes de ligar"
+              onClick={() => {
+                setSelected(null)
+                navigate(`/discador?number=${encodeURIComponent(selected.number)}`)
+              }}
+            />
+            {!contacts.some((c) => c.number === selected.number) && (
+              <SheetAction
+                icon={<UserPlus size={20} />}
+                label="Salvar nos contatos"
+                onClick={async () => {
+                  await adicionarContato(selected.displayName || selected.number, selected.number).catch(() => {})
+                  setSelected(null)
+                  load()
+                }}
+              />
+            )}
+            <SheetAction
+              icon={<Trash2 size={20} />}
+              label="Apagar do histórico"
+              tone="danger"
+              onClick={async () => {
+                await excluirEntradaChamada(selected.id).catch(() => {})
+                setSelected(null)
+                load()
+              }}
+            />
+          </>
+        )}
+      </Sheet>
 
-      <AddContactModal
-        isOpen={addContactModalOpen}
-        onClose={() => {
-          setAddContactModalOpen(false)
-          setContactToAdd(null)
-        }}
-        onSave={handleSaveContact}
-        initialName={contactToAdd?.name || ''}
-        initialNumber={contactToAdd?.number || ''}
-      />
-    </div>
+      <Sheet open={confirmClear} onClose={() => setConfirmClear(false)} title="Limpar histórico?">
+        <p className="mb-5 text-muted">Todas as chamadas recentes serão apagadas deste aparelho.</p>
+        <div className="grid grid-cols-2 gap-2">
+          <button className="btn-ghost bg-slate-100" onClick={() => setConfirmClear(false)}>
+            Cancelar
+          </button>
+          <button
+            className="btn bg-danger text-white"
+            onClick={async () => {
+              await limparHistoricoChamadas().catch(() => {})
+              setConfirmClear(false)
+              load()
+            }}
+          >
+            Limpar
+          </button>
+        </div>
+      </Sheet>
+    </AppShell>
   )
 }

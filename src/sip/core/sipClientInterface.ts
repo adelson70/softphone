@@ -68,6 +68,16 @@ export interface ISipClient {
    */
   hangup(): Promise<void>
 
+  /** Multicontas — apenas no núcleo nativo */
+  registerMany?(accounts: SipCredentials[], waitFor?: string): Promise<void>
+  removeAccount?(id: string): Promise<void>
+  setActiveAccount?(id: string): Promise<void>
+
+  /**
+   * Espera (hold) — apenas no núcleo nativo
+   */
+  setHold?(hold: boolean): Promise<void>
+
   /**
    * Transferência cega
    */

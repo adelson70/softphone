@@ -4,14 +4,13 @@
 
 @layer base {
   :root {
-    font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+    font-family: Inter, system-ui, Roboto, Helvetica, Arial, sans-serif;
     line-height: 1.5;
-    font-weight: 400;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    color-scheme: dark;
+    -webkit-tap-highlight-color: transparent;
+    color-scheme: light;
   }
 
   html,
@@ -19,59 +18,56 @@
   #root {
     height: 100%;
     overflow: hidden;
+    overscroll-behavior: none;
   }
 
   body {
     margin: 0;
     min-width: 320px;
-    @apply bg-background text-text antialiased;
+    user-select: none;
+    @apply bg-background text-ink antialiased;
   }
+
+  input {
+    user-select: text;
+  }
+}
+
+@layer utilities {
+  /* Área segura (iOS via env(); no Android o MainActivity já aplica os insets como padding). */
+  .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+  .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+
+  /* Microinteração de toque: encolhe levemente ao pressionar. */
+  .press {
+    @apply transition-transform duration-150 ease-out active:scale-[.94];
+  }
+
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { scrollbar-width: none; }
 }
 
 @layer components {
-  .app-container {
-    @apply min-h-screen bg-background text-text;
+  .field {
+    @apply w-full rounded-2xl border border-line bg-surface px-4 py-3.5 text-base text-ink outline-none
+      transition placeholder:text-muted/70 focus:border-primary focus:ring-4 focus:ring-primary/15;
   }
 
-  .app-card {
-    @apply rounded-xl border border-white/5 bg-card p-6 shadow-sm;
+  .btn {
+    @apply press inline-flex items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-base font-semibold
+      transition-colors disabled:pointer-events-none disabled:opacity-50;
   }
 
-  .app-link {
-    @apply text-primary hover:underline;
-  }
-
-  .app-btn {
-    @apply inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium transition-colors
-      focus:outline-none focus:ring-2 focus:ring-primary/40 focus:ring-offset-2 focus:ring-offset-background
-      disabled:pointer-events-none disabled:opacity-50;
-  }
-
-  .app-btn-primary {
-    @apply bg-primary text-background hover:bg-primary/90;
-  }
-
-  .app-btn-ghost {
-    @apply bg-transparent text-text hover:bg-white/5;
-  }
+  .btn-primary { @apply btn bg-primary text-white shadow-soft hover:bg-blue-700; }
+  .btn-soft { @apply btn bg-primary-soft text-primary hover:bg-blue-100; }
+  .btn-ghost { @apply btn bg-transparent text-ink hover:bg-slate-100; }
+  .btn-danger { @apply btn bg-danger-soft text-danger hover:bg-red-100; }
 }
 
-@keyframes ping {
-  75%, 100% {
-    transform: scale(1.5);
-    opacity: 0;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
   }
 }
-
-.animate-ping {
-  animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-
-.animation-delay-150 {
-  animation-delay: 150ms;
-}
-
-.animation-delay-300 {
-  animation-delay: 300ms;
-}
-

@@ -1,295 +1,163 @@
-import { useEffect, useState, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { TopBar } from '../components/ui/BarraSuperior'
-import { Card } from '../components/ui/Cartao'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Pencil, Phone, Plus, Search, Trash2, Users, X } from 'lucide-react'
 import { useSip } from '../sip/react/useSip'
-import { clearStorage } from '../services/servicoArmazenamento'
-import { getContacts, addContact, deleteContact, type Contact } from '../services/servicoContatos'
-import { AddContactModal } from '../components/contacts/ModalAdicionarContato'
-
-function SearchIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="11" cy="11" r="8" stroke="currentColor" strokeWidth="2" />
-      <path d="m21 21-4.35-4.35" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-function ClearIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M18 6L6 18M6 6l12 12"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function PlusIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M12 5v14M5 12h14"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function TrashIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
+import { setCurrentDialNumber } from '../sip/react/useCallHistory'
+import { adicionarContato, atualizarContato, excluirContato, obterContatos, type Contato } from '../services/servicoContatos'
+import { AppShell } from '../ui/AppShell'
+import { Avatar } from '../ui/Avatar'
+import { Sheet, SheetAction } from '../ui/Sheet'
+import { tap } from '../ui/haptics'
 
 export default function Contatos() {
-  const navigate = useNavigate()
   const sip = useSip()
-  const [contacts, setContacts] = useState<Contact[]>([])
-  const [loading, setLoading] = useState(true)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [addContactModalOpen, setAddContactModalOpen] = useState(false)
+  const [items, setItems] = useState<Contato[]>([])
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<Contato | null>(null)
+  const [form, setForm] = useState<{ id?: string; name: string; number: string } | null>(null)
 
-  // Filtro de pesquisa
-  const filteredContacts = useMemo(() => {
-    if (!searchQuery.trim()) {
-      return contacts
-    }
-
-    const query = searchQuery.toLowerCase().trim()
-    return contacts.filter((contact) => {
-      const name = contact.name.toLowerCase()
-      const number = contact.number.toLowerCase()
-      return name.includes(query) || number.includes(query)
-    })
-  }, [contacts, searchQuery])
-
-  useEffect(() => {
-    async function loadContacts() {
-      setLoading(true)
-      try {
-        const loadedContacts = await getContacts()
-        setContacts(loadedContacts)
-      } catch (error) {
-        console.error('Erro ao carregar contatos:', error)
-      } finally {
-        setLoading(false)
-      }
-    }
-    void loadContacts()
+  const load = useCallback(() => {
+    obterContatos()
+      .then((c) => setItems([...c].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))))
+      .catch(() => {})
   }, [])
+  useEffect(load, [load])
 
-  async function handleSaveContact(name: string, number: string) {
-    await addContact(name, number)
-    const updatedContacts = await getContacts()
-    setContacts(updatedContacts)
-  }
+  const list = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return items
+    return items.filter((c) => c.name.toLowerCase().includes(q) || c.number.includes(q))
+  }, [items, query])
 
-  async function handleDeleteContact(id: string) {
-    if (window.confirm('Tem certeza que deseja excluir este contato?')) {
-      await deleteContact(id)
-      const updatedContacts = await getContacts()
-      setContacts(updatedContacts)
+  // Agrupa por inicial.
+  const groups = useMemo(() => {
+    const g = new Map<string, Contato[]>()
+    for (const c of list) {
+      const k = (c.name[0] || '#').toUpperCase()
+      g.set(k, [...(g.get(k) ?? []), c])
     }
+    return [...g.entries()]
+  }, [list])
+
+  async function call(number: string) {
+    tap(15)
+    setSelected(null)
+    setCurrentDialNumber(number)
+    await sip.startCall(number).catch(() => {})
   }
 
-  function handleCall(number: string) {
-    if (sip.snapshot.callStatus === 'idle') {
-      navigate(`/discador?number=${encodeURIComponent(number)}`)
-    } else {
-      navigate('/discador')
-    }
+  async function save() {
+    if (!form || !form.name.trim() || !form.number.trim()) return
+    if (form.id) await atualizarContato(form.id, { name: form.name.trim(), number: form.number.trim() }).catch(() => {})
+    else await adicionarContato(form.name.trim(), form.number.trim()).catch(() => {})
+    tap(12)
+    setForm(null)
+    load()
   }
-
-  const isIncoming = sip.snapshot.callStatus === 'incoming'
 
   return (
-    <div className="h-screen overflow-hidden bg-background text-text">
-      {!isIncoming && (
-        <TopBar
-          active="contacts"
-          onDialerClick={() => navigate('/discador')}
-          onHistoryClick={() => navigate('/historico')}
-          onContactsClick={() => navigate('/contatos')}
-          onLogout={() => {
-            void clearStorage().catch(() => {})
-            void sip.unregisterAndDisconnect().catch(() => {})
-            navigate('/')
-          }}
-        />
-      )}
-
-      <main className="mx-auto h-full max-w-6xl px-4 pb-6 pt-16">
-        <div className="flex items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">Contatos</h1>
-            <p className="text-xs text-muted">
-              {contacts.length === 0
-                ? 'Nenhum contato registrado'
-                : searchQuery
-                  ? `${filteredContacts.length} de ${contacts.length} ${contacts.length === 1 ? 'contato' : 'contatos'}`
-                  : `${contacts.length} ${contacts.length === 1 ? 'contato' : 'contatos'} registrado${contacts.length === 1 ? '' : 's'}`}
-            </p>
-          </div>
+    <AppShell title="Contatos">
+      <div className="flex h-full flex-col">
+        <div className="px-5 pb-3">
+          <label className="relative block">
+            <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted" />
+            <input className="field rounded-full py-3 pl-11 pr-10" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar" />
+            {query && (
+              <button onClick={() => setQuery('')} className="press absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-muted" aria-label="Limpar busca">
+                <X size={16} />
+              </button>
+            )}
+          </label>
         </div>
 
-        {/* Campo de pesquisa */}
-        <div className="mt-4">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-                <SearchIcon />
-              </div>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Pesquisar por nome, número..."
-                className="w-full rounded-xl border border-white/10 bg-background py-2 pl-10 pr-10 text-xs text-text placeholder:text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute inset-y-0 right-0 flex items-center pr-3 text-muted hover:text-text transition-colors"
-                  aria-label="Limpar pesquisa"
-                >
-                  <ClearIcon />
-                </button>
-              )}
+        {list.length === 0 ? (
+          <div className="flex flex-1 animate-fade-in flex-col items-center justify-center px-10 text-center">
+            <span className="mb-4 grid h-20 w-20 place-items-center rounded-full bg-primary-soft text-primary">
+              <Users size={34} />
+            </span>
+            <p className="text-lg font-semibold text-ink">{query ? 'Nada encontrado' : 'Nenhum contato'}</p>
+            <p className="mt-1 text-sm text-muted">{query ? 'Tente outro nome ou número.' : 'Toque em + para adicionar.'}</p>
+          </div>
+        ) : (
+          <div className="no-scrollbar flex-1 overflow-y-auto px-3 pb-24">
+            {groups.map(([letter, cs]) => (
+              <section key={letter} className="animate-fade-in">
+                <h3 className="px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-wider text-muted">{letter}</h3>
+                {cs.map((c) => (
+                  <div key={c.id} className="flex items-center gap-3 rounded-2xl px-2 py-2 transition-colors active:bg-slate-100">
+                    <button onClick={() => setSelected(c)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                      <Avatar name={c.name} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-base font-semibold text-ink">{c.name}</span>
+                        <span className="block truncate text-sm text-muted">{c.number}</span>
+                      </span>
+                    </button>
+                    <button onClick={() => call(c.number)} aria-label={`Ligar para ${c.name}`} className="press grid h-11 w-11 place-items-center rounded-full bg-success-soft text-success">
+                      <Phone size={19} fill="currentColor" strokeWidth={0} />
+                    </button>
+                  </div>
+                ))}
+              </section>
+            ))}
+          </div>
+        )}
+
+        <button
+          onClick={() => setForm({ name: '', number: '' })}
+          aria-label="Novo contato"
+          className="press absolute bottom-5 right-5 grid h-14 w-14 animate-pop place-items-center rounded-2xl bg-primary text-white shadow-lift"
+        >
+          <Plus size={26} />
+        </button>
+      </div>
+
+      <Sheet open={!!selected} onClose={() => setSelected(null)}>
+        {selected && (
+          <>
+            <div className="mb-4 flex flex-col items-center text-center">
+              <Avatar name={selected.name} size={72} className="mb-3 animate-pop" />
+              <p className="text-xl font-bold text-ink">{selected.name}</p>
+              <p className="text-sm text-muted">{selected.number}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setAddContactModalOpen(true)}
-              className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-lg bg-success text-background transition-colors hover:bg-success/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-success/40"
-              aria-label="Adicionar contato"
-              title="Adicionar contato"
-            >
-              <PlusIcon />
+            <SheetAction icon={<Phone size={20} />} label="Ligar" tone="primary" onClick={() => call(selected.number)} />
+            <SheetAction
+              icon={<Pencil size={20} />}
+              label="Editar"
+              onClick={() => {
+                setForm({ id: selected.id, name: selected.name, number: selected.number })
+                setSelected(null)
+              }}
+            />
+            <SheetAction
+              icon={<Trash2 size={20} />}
+              label="Apagar contato"
+              tone="danger"
+              onClick={async () => {
+                await excluirContato(selected.id).catch(() => {})
+                setSelected(null)
+                load()
+              }}
+            />
+          </>
+        )}
+      </Sheet>
+
+      <Sheet open={!!form} onClose={() => setForm(null)} title={form?.id ? 'Editar contato' : 'Novo contato'}>
+        {form && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void save()
+            }}
+            className="space-y-3"
+          >
+            <input className="field" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Nome" autoFocus />
+            <input className="field" value={form.number} onChange={(e) => setForm({ ...form, number: e.target.value })} placeholder="Ramal ou telefone" inputMode="tel" />
+            <button type="submit" disabled={!form.name.trim() || !form.number.trim()} className="btn-primary w-full">
+              Salvar
             </button>
-          </div>
-        </div>
-
-        <Card className="mt-4 border border-white/5 p-4">
-          {loading ? (
-            <div className="flex items-center justify-center py-12">
-              <p className="text-xs text-muted">Carregando contatos...</p>
-            </div>
-          ) : contacts.length === 0 ? (
-            <div className="space-y-2 py-8 text-center">
-              <h2 className="text-xs font-semibold text-text">Sem contatos</h2>
-              <p className="text-xs text-muted">
-                Adicione contatos clicando no botão + ao lado do campo de pesquisa.
-              </p>
-            </div>
-          ) : filteredContacts.length === 0 ? (
-            <div className="flex items-center justify-center py-12 text-center">
-              <p className="text-xs text-muted">Nenhum contato encontrado para "{searchQuery}"</p>
-            </div>
-          ) : (
-            <div
-              className="scrollable-table-container"
-              style={{ maxHeight: 'calc(100vh - 240px)' }}
-            >
-              <style>{`
-                .scrollable-table-container {
-                  overflow-y: auto;
-                  overflow-x: hidden;
-                  border-radius: 1rem;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar {
-                  width: 4px;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar-track {
-                  background: transparent;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar-thumb {
-                  background: rgba(255, 255, 255, 0.15);
-                  border-radius: 2px;
-                  transition: background 0.2s ease;
-                }
-                
-                .scrollable-table-container::-webkit-scrollbar-thumb:hover {
-                  background: rgba(255, 255, 255, 0.25);
-                }
-                
-                .scrollable-table-container {
-                  scrollbar-width: thin;
-                  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
-                }
-              `}</style>
-              <div className="pb-4">
-                <table className="w-full border-collapse text-xs">
-                  <thead className="sticky top-0 z-10 bg-card">
-                    <tr className="border-b border-white/10">
-                      <th className="px-3 py-2.5 text-left text-xs font-semibold text-muted">Nome</th>
-                      <th className="px-3 py-2.5 text-left text-xs font-semibold text-muted">Número</th>
-                      <th className="px-3 py-2.5 text-right text-xs font-semibold text-muted">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredContacts.map((contact) => (
-                      <tr
-                        key={contact.id}
-                        className="border-b border-white/5 transition-colors hover:bg-white/5 cursor-pointer"
-                        onClick={() => handleCall(contact.number)}
-                      >
-                        <td className="px-3 py-2">
-                          <span className="text-xs text-text">{contact.name}</span>
-                        </td>
-                        <td className="px-3 py-2">
-                          <span className="text-xs text-text">{contact.number}</span>
-                        </td>
-                        <td className="px-3 py-2">
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleDeleteContact(contact.id)
-                              }}
-                              className="rounded-lg p-1.5 text-danger transition-colors hover:bg-danger/10"
-                              aria-label="Excluir contato"
-                              title="Excluir contato"
-                            >
-                              <TrashIcon />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </Card>
-      </main>
-
-      <AddContactModal
-        isOpen={addContactModalOpen}
-        onClose={() => setAddContactModalOpen(false)}
-        onSave={handleSaveContact}
-      />
-    </div>
+          </form>
+        )}
+      </Sheet>
+    </AppShell>
   )
 }

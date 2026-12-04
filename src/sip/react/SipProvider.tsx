@@ -7,6 +7,8 @@ import { bindRemoteAudio } from '../media/audioBinding'
 import { handleDtmf, playLocalDtmfTone } from '../media/dtmf'
 import { useCallAudioFeedback } from './useCallAudioFeedback'
 import { useCallHistory } from './useCallHistory'
+import { useOptimistic } from './useOptimistic'
+import { restoreAndFocusWindow } from '../../platform/tauri'
 
 export type SipContextValue = {
   snapshot: SipClientSnapshot
@@ -17,6 +19,10 @@ export type SipContextValue = {
   isNativeBackend: boolean
 
   connectAndRegister: (credentials: SipCredentials) => Promise<void>
+  /** Registra todas as contas salvas; resolve quando a conta ativa registrar. */
+  restoreAccounts: (accounts: SipCredentials[], activeId?: string) => Promise<void>
+  removeAccount: (id: string) => Promise<void>
+  setActiveAccount: (id: string) => Promise<void>
   unregisterAndDisconnect: () => Promise<void>
   startCall: (target: string) => Promise<void>
   answer: () => Promise<void>
@@ -25,6 +31,7 @@ export type SipContextValue = {
   sendDtmf: (key: string, opts?: { playLocal?: boolean; sendRemote?: boolean }) => boolean
   toggleMute: () => boolean
   toggleSpeaker: () => void
+  toggleHold: () => Promise<void>
   transferBlind: (target: string) => Promise<void>
   transferAttended: (target: string) => Promise<void>
 }
@@ -47,7 +54,8 @@ export function SipProvider({ children }: PropsWithChildren) {
   // Função para criar/recriar o cliente baseado no protocolo
   const getOrCreateClient = useCallback((protocol: SipTransportProtocol): ISipClient => {
     // Se protocolo mudou ou cliente não existe, cria novo
-    if (!clientRef.current || currentProtocol !== protocol) {
+    // Só troca de cliente quando muda o backend (nativo <-> sip.js): UDP/TCP/TLS compartilham o núcleo.
+    if (!clientRef.current || requiresNative(currentProtocol) !== requiresNative(protocol)) {
       // Limpar cliente anterior se existir
       if (clientRef.current) {
         clientRef.current.unregisterAndDisconnect().catch(() => {})
@@ -127,25 +135,64 @@ export function SipProvider({ children }: PropsWithChildren) {
 
   // Restaura e foca a janela quando uma chamada entrante for recebida
   useEffect(() => {
-    if (snapshot.callStatus === 'incoming' && window.ipcRenderer) {
-      window.ipcRenderer.invoke('window:restoreAndFocus').catch((error) => {
+    if (snapshot.callStatus === 'incoming') {
+      restoreAndFocusWindow().catch((error) => {
         console.error('Erro ao restaurar janela:', error)
       })
     }
   }, [snapshot.callStatus])
 
+  // A UI lê `view` (real + otimista); histórico e sons seguem o snapshot real.
+  const { view, run } = useOptimistic(snapshot)
+
   const value = useMemo<SipContextValue>(() => {
+    const need = () => {
+      const client = clientRef.current
+      if (!client) throw new Error('Cliente não inicializado')
+      return client
+    }
     return {
-      snapshot,
-      isRegistered: snapshot.connection === 'registered',
+      snapshot: view,
+      isRegistered: view.connection === 'registered' || !!view.accounts?.some((a) => a.connection === 'registered'),
       callDurationSec,
       speakerOn,
       isNativeBackend,
 
       connectAndRegister: async (credentials) => {
         const protocol = credentials.protocol ?? 'wss'
+        const hasOthers = (snapshot.accounts?.length ?? 0) > 0 || snapshot.connection === 'registered'
+        if (hasOthers && requiresNative(currentProtocol) !== requiresNative(protocol)) {
+          throw new Error('Contas WSS não podem ser usadas junto com contas UDP/TCP/TLS')
+        }
         const client = getOrCreateClient(protocol)
         await client.connectAndRegister(credentials)
+      },
+
+      restoreAccounts: async (accounts, activeId) => {
+        if (accounts.length === 0) return
+        const native = accounts.filter((a) => requiresNative(a.protocol ?? 'udp'))
+        if (native.length === 0) {
+          // Conta WSS (sip.js): uma por vez.
+          await getOrCreateClient('wss').connectAndRegister(accounts.find((a) => a.id === activeId) ?? accounts[0])
+          return
+        }
+        const client = getOrCreateClient(native[0].protocol ?? 'udp')
+        const wait = native.some((a) => a.id === activeId) ? activeId : native[0].id
+        await client.registerMany!(native, wait)
+        if (activeId && native.some((a) => a.id === activeId)) await client.setActiveAccount?.(activeId)
+      },
+
+      removeAccount: async (id) => {
+        const accounts = view.accounts?.filter((a) => a.id !== id)
+        await run({ accounts }, () => clientRef.current?.removeAccount?.(id))
+      },
+
+      setActiveAccount: async (id) => {
+        const a = view.accounts?.find((x) => x.id === id)
+        const patch = a
+          ? { activeAccount: id, identity: { username: a.username, domain: a.domain }, connection: a.connection }
+          : { activeAccount: id }
+        await run(patch, () => clientRef.current?.setActiveAccount?.(id))
       },
 
       unregisterAndDisconnect: async () => {
@@ -156,27 +203,26 @@ export function SipProvider({ children }: PropsWithChildren) {
       },
 
       startCall: async (target) => {
-        const client = clientRef.current
-        if (!client) throw new Error('Cliente não inicializado')
-        await client.startCall(target)
+        const client = need()
+        await run(
+          { callStatus: 'dialing', callDirection: 'outgoing', remoteUri: target.trim(), incoming: undefined, lastError: undefined, held: false, muted: false },
+          () => client.startCall(target),
+        )
       },
 
       answer: async () => {
-        const client = clientRef.current
-        if (!client) throw new Error('Cliente não inicializado')
-        await client.answer()
+        const client = need()
+        await run({ callStatus: 'established', connectedAt: Date.now() }, () => client.answer())
       },
 
       reject: async () => {
-        const client = clientRef.current
-        if (!client) throw new Error('Cliente não inicializado')
-        await client.reject()
+        const client = need()
+        await run({ callStatus: 'idle' }, () => client.reject())
       },
 
       hangup: async () => {
-        const client = clientRef.current
-        if (!client) throw new Error('Cliente não inicializado')
-        await client.hangup()
+        const client = need()
+        await run({ callStatus: 'idle' }, () => client.hangup())
       },
 
       sendDtmf: (key, opts) => {
@@ -207,10 +253,19 @@ export function SipProvider({ children }: PropsWithChildren) {
       toggleMute: () => {
         const client = clientRef.current
         if (!client) return false
-        return client.toggleMuted()
+        const next = !view.muted
+        void run({ muted: next }, () => client.setMuted(next)).catch(() => {})
+        return true
       },
 
       toggleSpeaker: () => setSpeakerOn((prev) => !prev),
+
+      toggleHold: async () => {
+        const client = clientRef.current
+        if (!client?.setHold) return
+        const next = !view.held
+        await run({ held: next }, () => client.setHold!(next))
+      },
 
       transferBlind: async (target) => {
         const client = clientRef.current
@@ -224,7 +279,7 @@ export function SipProvider({ children }: PropsWithChildren) {
         await client.transferAttended(target)
       },
     }
-  }, [snapshot, callDurationSec, speakerOn, isNativeBackend, getOrCreateClient])
+  }, [snapshot, view, run, callDurationSec, speakerOn, isNativeBackend, getOrCreateClient, currentProtocol])
 
   return (
     <SipContext.Provider value={value}>
