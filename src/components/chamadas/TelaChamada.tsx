@@ -7,6 +7,7 @@ import { Keypad } from '../../ui/Keypad'
 import { Sheet } from '../../ui/Sheet'
 import { tap } from '../../ui/haptics'
 import { useCaller } from './useCaller'
+import { friendlyError } from '../../ui/errors'
 
 function fmt(sec: number) {
   const m = Math.floor(sec / 60)
@@ -63,7 +64,7 @@ export function TelaChamada() {
       setXferOpen(false)
       setXferTarget('')
     } catch (e) {
-      setXferError(e instanceof Error ? e.message : 'Falha na transferência')
+      setXferError(e instanceof Error ? friendlyError(e.message) : 'Falha na transferência')
     }
   }
 
@@ -127,6 +128,8 @@ export function TelaChamada() {
           onChange={(e) => setXferTarget(e.target.value)}
           placeholder="Ramal ou número"
           inputMode="tel"
+          enterKeyHint="send"
+          onKeyDown={(e) => e.key === 'Enter' && void transfer('blind')}
           autoFocus
         />
         {xferError && <p className="mb-3 rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">{xferError}</p>}

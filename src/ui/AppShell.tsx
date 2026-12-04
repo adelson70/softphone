@@ -5,6 +5,7 @@ import { useSip } from '../sip/react/useSip'
 import { clearSipConfig, removeAccount, saveActiveId } from '../sip/config/sipConfigStore'
 import type { SipAccountInfo } from '../sip/types'
 import { tap } from './haptics'
+import { friendlyError } from './errors'
 import { Sheet, SheetAction } from './Sheet'
 import { Avatar } from './Avatar'
 
@@ -48,7 +49,7 @@ export function AppShell({ title, action, children }: PropsWithChildren<{ title:
   }
 
   const statusText = (a: SipAccountInfo) =>
-    a.connection === 'registered' ? 'Conectada' : a.connection === 'error' ? a.lastError || 'Erro' : 'Conectando…'
+    a.connection === 'registered' ? 'Conectada' : a.connection === 'error' ? friendlyError(a.lastError) || 'Erro' : 'Conectando…'
   const statusColor = (a: SipAccountInfo) =>
     a.connection === 'registered' ? 'bg-success' : a.connection === 'error' ? 'bg-danger' : 'bg-warn animate-pulse'
 

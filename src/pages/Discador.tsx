@@ -7,6 +7,7 @@ import { obterContatos, type Contato } from '../services/servicoContatos'
 import { AppShell } from '../ui/AppShell'
 import { Keypad } from '../ui/Keypad'
 import { tap } from '../ui/haptics'
+import { friendlyError } from '../ui/errors'
 
 const ALLOWED = /[^0-9+*#a-zA-Z@._-]/g
 
@@ -49,7 +50,7 @@ export default function Discador() {
       await sip.startCall(target)
       setValue('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Não foi possível ligar')
+      setError(e instanceof Error ? friendlyError(e.message) : 'Não foi possível ligar')
     }
   }
 
@@ -88,7 +89,7 @@ export default function Discador() {
             {error ?? match?.name ?? ''}
           </p>
           {sip.snapshot.lastError && !busy && !error && (
-            <p className="animate-fade-in text-sm text-muted">Última chamada: {sip.snapshot.lastError}</p>
+            <p className="animate-fade-in text-sm text-muted">Última chamada: {friendlyError(sip.snapshot.lastError)}</p>
           )}
         </div>
 

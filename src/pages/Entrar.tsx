@@ -5,6 +5,7 @@ import { accountId, loadAccounts, loadActiveId, loadSipConfig, saveAccount, toCr
 import { useSip } from '../sip/react/useSip'
 import type { SipTransportProtocol } from '../sip/types'
 import { Sheet } from '../ui/Sheet'
+import { friendlyError } from '../ui/errors'
 
 const TRANSPORTS: Array<{ value: SipTransportProtocol; label: string; hint: string }> = [
   { value: 'udp', label: 'UDP', hint: 'Padrão' },
@@ -85,7 +86,7 @@ export default function Entrar() {
       await saveAccount({ ...cfg, status: 'online' }, !addMode)
       navigate('/discador', { replace: true })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Não foi possível entrar')
+      setError(err instanceof Error ? friendlyError(err.message) : 'Não foi possível entrar')
       setShakeKey((k) => k + 1)
     } finally {
       setBusy(false)

@@ -717,7 +717,7 @@ impl Engine {
         check(unsafe { sp_set_snd_dev(capture, playback) }, "Falha ao trocar dispositivo de áudio")
     }
 
-    #[cfg(test)]
+    /// Sem placa de som (testes e ferramenta de linha de comando).
     pub fn use_null_sound(&self) -> Result<(), String> {
         self.init()?;
         check(unsafe { sp_set_null_snd() }, "null snd")

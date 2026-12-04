@@ -1,4 +1,4 @@
-mod sip;
+pub mod sip;
 
 use sip::engine::{Event, EVT_DTMF, EVT_SNAPSHOT};
 use tauri::{Emitter, Manager, RunEvent};
