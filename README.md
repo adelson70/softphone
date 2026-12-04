@@ -6,7 +6,7 @@
 
 **Softphone SIP multiplataforma com interface moderna e intuitiva para chamadas VoIP profissionais**
 
-[![GitHub](https://img.shields.io/badge/GitHub-Repository-blue?style=flat-square&logo=github)](https://github.com/adelson70/softphonejs)
+[![GitHub](https://img.shields.io/badge/GitHub-Repository-blue?style=flat-square&logo=github)](https://github.com/adelson70/softphone)
 [![Website](https://img.shields.io/badge/Website-Landing%20Page-green?style=flat-square)](https://echo-landingpage-eta.vercel.app/)
 [![License](https://img.shields.io/badge/License-Private-red?style=flat-square)](LICENSE)
 
@@ -205,7 +205,7 @@ O módulo nativo usa PJSIP que está sob GPL v2 ou licença comercial.
 
 ## 🔗 Links
 
-- **Repositório**: [GitHub](https://github.com/adelson70/softphonejs)
+- **Repositório**: [GitHub](https://github.com/adelson70/softphone)
 - **Website**: [Landing Page](https://echo-landingpage-eta.vercel.app/)
 - **Documentação PJSIP**: [pjsip.org](https://www.pjsip.org/)
 - **Documentação SIP.js**: [sipjs.com](https://sipjs.com/)
