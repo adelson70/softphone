@@ -8,7 +8,6 @@ import { handleDtmf, playLocalDtmfTone } from '../media/dtmf'
 import { useCallAudioFeedback } from './useCallAudioFeedback'
 import { useCallHistory } from './useCallHistory'
 import { useOptimistic } from './useOptimistic'
-import { restoreAndFocusWindow } from '../../platform/tauri'
 
 export type SipContextValue = {
   snapshot: SipClientSnapshot
@@ -133,14 +132,7 @@ export function SipProvider({ children }: PropsWithChildren) {
   // Histórico de chamadas
   useCallHistory({ snapshot })
 
-  // Restaura e foca a janela quando uma chamada entrante for recebida
-  useEffect(() => {
-    if (snapshot.callStatus === 'incoming') {
-      restoreAndFocusWindow().catch((error) => {
-        console.error('Erro ao restaurar janela:', error)
-      })
-    }
-  }, [snapshot.callStatus])
+  // Chamada recebida com o app em segundo plano: o núcleo Rust mostra o aviso nativo (call_alert.rs).
 
   // A UI lê `view` (real + otimista); histórico e sons seguem o snapshot real.
   const { view, run } = useOptimistic(snapshot)

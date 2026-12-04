@@ -1,7 +1,6 @@
 /**
  * Ponte com o núcleo Rust (Tauri 2). Substitui o preload/IPC do Electron.
  */
-import { invoke } from '@tauri-apps/api/core'
 import { LazyStore } from '@tauri-apps/plugin-store'
 
 export const isTauri = (): boolean =>
@@ -17,9 +16,4 @@ export const tauriStorage = {
     await store.delete(key)
   },
   clear: () => store.clear(),
-}
-
-export function restoreAndFocusWindow(): Promise<void> {
-  if (!isTauri()) return Promise.resolve()
-  return invoke('window_restore_and_focus')
 }

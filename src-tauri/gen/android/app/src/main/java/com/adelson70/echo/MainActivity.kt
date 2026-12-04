@@ -1,7 +1,13 @@
 package com.adelson70.echo
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.graphics.Color
 import android.media.AudioManager
 import android.os.Bundle
@@ -39,9 +45,71 @@ class MainActivity : TauriActivity() {
 
     // Botões de volume controlam o áudio de chamada.
     volumeControlStream = AudioManager.STREAM_VOICE_CALL
-    // O PJSIP captura áudio via OpenSL ES: precisa da permissão em tempo de execução.
-    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+    // O PJSIP captura áudio via OpenSL ES; o aviso de chamada precisa de notificações (Android 13+).
+    val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
+    if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
+    val missing = wanted.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+    if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), REQ_PERMS)
+
+    // Segundo plano: serviço em primeiro plano mantém o processo e o registro SIP vivos.
+    EchoService.start(this)
+    askBatteryExemption()
+    handleCallIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleCallIntent(intent)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    CallNotifier.visible = true
+    CallNotifier.refresh(this)
+  }
+
+  override fun onStop() {
+    super.onStop()
+    CallNotifier.visible = false
+    CallNotifier.refresh(this)
+    // Só aparece por cima da tela bloqueada enquanto atende uma chamada.
+    showOverLockScreen(false)
+  }
+
+  /** Aberto pela notificação de chamada: liga a tela, passa da tela de bloqueio e executa o botão tocado. */
+  private fun handleCallIntent(intent: Intent?) {
+    if (intent?.getBooleanExtra(CallNotifier.EXTRA_CALL, false) != true) return
+    showOverLockScreen(true)
+    val action = intent.getIntExtra(CallNotifier.EXTRA_ACTION, 0)
+    intent.removeExtra(CallNotifier.EXTRA_ACTION)
+    intent.removeExtra(CallNotifier.EXTRA_CALL)
+    if (action != 0) CallNotifier.nativeAction(action)
+  }
+
+  private fun showOverLockScreen(on: Boolean) {
+    if (Build.VERSION.SDK_INT >= 27) {
+      setShowWhenLocked(on)
+      setTurnScreenOn(on)
+    } else {
+      @Suppress("DEPRECATION")
+      val f = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+      if (on) window.addFlags(f) else window.clearFlags(f)
+    }
+  }
+
+  /** Sem a isenção de economia de bateria o Android corta a rede em repouso e o registro SIP expira. Pede uma vez. */
+  @SuppressLint("BatteryLife")
+  private fun askBatteryExemption() {
+    if (Build.VERSION.SDK_INT < 23) return
+    val pm = getSystemService(PowerManager::class.java)
+    if (pm.isIgnoringBatteryOptimizations(packageName)) return
+    val prefs = getSharedPreferences("echo", MODE_PRIVATE)
+    if (prefs.getBoolean("asked_battery", false)) return
+    prefs.edit().putBoolean("asked_battery", true).apply()
+    try {
+      startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+    } catch (_: Exception) {
     }
   }
 
@@ -61,6 +129,6 @@ class MainActivity : TauriActivity() {
   }
 
   companion object {
-    private const val REQ_MIC = 1001
+    private const val REQ_PERMS = 1001
   }
 }

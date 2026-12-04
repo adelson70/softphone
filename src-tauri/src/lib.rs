@@ -1,20 +1,8 @@
+mod call_alert;
 pub mod sip;
 
 use sip::engine::{Event, EVT_DTMF, EVT_SNAPSHOT};
-use tauri::{Emitter, Manager, RunEvent};
-
-/// Traz a janela para frente ao receber chamada (desktop). No mobile é no-op.
-#[tauri::command]
-fn window_restore_and_focus(app: tauri::AppHandle) {
-    #[cfg(desktop)]
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-    #[cfg(mobile)]
-    let _ = app;
-}
+use tauri::{Emitter, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -24,14 +12,16 @@ pub fn run() {
             let handle = app.handle().clone();
             sip::engine::start(Box::new(move |ev| {
                 let _ = match ev {
-                    Event::Snapshot(s) => handle.emit(EVT_SNAPSHOT, s),
+                    Event::Snapshot(s) => {
+                        call_alert::on_snapshot(&handle, &s);
+                        handle.emit(EVT_SNAPSHOT, s)
+                    }
                     Event::Dtmf(d) => handle.emit(EVT_DTMF, d),
                 };
             }));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            window_restore_and_focus,
             sip::sip_register,
             sip::sip_unregister,
             sip::sip_set_active,
