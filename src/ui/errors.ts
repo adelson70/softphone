@@ -44,6 +44,14 @@ const BY_TEXT: [RegExp, string][] = [
 /** Contexto em português que o núcleo põe antes do erro ("Falha ao iniciar chamada: ..."). */
 const PREFIX = /^(Falha ao [^:]+|Registro falhou|Transferência falhou):\s*/
 
+/** Código sem frase própria: diz o tipo do problema, sem o texto em inglês do servidor. */
+function byClass(code: number): string {
+  if (code < 400) return `Chamada redirecionada pelo servidor (${code})`
+  if (code < 500) return `O servidor recusou o pedido (${code})`
+  if (code < 600) return `Erro no servidor (${code})`
+  return `Chamada recusada (${code})`
+}
+
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** Frases padrão do SIP que chegam sem o código (ex.: "Request Terminated"). */
@@ -51,18 +59,24 @@ const BY_REASON: Record<string, number> = {
   'forbidden': 403, 'unauthorized': 401, 'not found': 404, 'request timeout': 408,
   'temporarily unavailable': 480, 'busy here': 486, 'busy everywhere': 600, 'request terminated': 487,
   'not acceptable here': 488, 'service unavailable': 503, 'server internal error': 500, 'decline': 603,
+  'method not allowed': 405, 'not implemented': 501, 'bad gateway': 502, 'server time-out': 504,
+  'call/transaction does not exist': 481, 'request pending': 491, 'unsupported media type': 415,
+  'proxy authentication required': 407, 'address incomplete': 484, 'does not exist anywhere': 604,
 }
 
 export function friendlyError(msg?: string | null): string {
   if (!msg) return ''
-  const m = msg.match(/\b([1-6]\d\d)\b/)
-  const code = m ? Number(m[1]) : NaN
-  if (BY_CODE[code]) return BY_CODE[code]
+  // Código SIP no início da resposta ("486 Busy Here", "Transferência falhou: 501 Not Implemented").
   const p = msg.match(PREFIX)
   const prefix = p?.[1]
   const rest = p ? msg.slice(p[0].length) : msg
+  const withPrefix = (t: string) => (prefix ? `${prefix}: ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t)
+  const m = msg.match(/(?:^|:\s*)([1-6]\d\d)(?=\s|$)/)
+  const code = m ? Number(m[1]) : NaN
+  if (BY_CODE[code]) return withPrefix(BY_CODE[code])
+  if (code >= 300) return withPrefix(byClass(code))
   const reason = BY_CODE[BY_REASON[rest.trim().toLowerCase()]]
-  if (reason) return prefix ? `${prefix}: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : reason
+  if (reason) return withPrefix(reason)
   // Só o texto que vem do PJSIP/sistema (após o contexto do núcleo, ou com código PJ_*) é traduzido;
   // mensagens já em português passam intactas.
   const pj = /\((PJ|PJSIP|PJMEDIA|PJSUA|PJNATH)_\w+\)/.test(rest)
