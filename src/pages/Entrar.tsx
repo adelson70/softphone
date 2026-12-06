@@ -2,7 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, Eye, EyeOff, Loader2, Phone, QrCode, SlidersHorizontal } from 'lucide-react'
-import { accountId, loadAccounts, loadActiveId, loadSipConfig, saveAccount, toCredentials } from '../sip/config/sipConfigStore'
+import {
+  accountId,
+  loadAccounts,
+  loadActiveId,
+  loadSipConfig,
+  removeAccount,
+  saveAccount,
+  saveActiveId,
+  staleCopies,
+  toCredentials,
+} from '../sip/config/sipConfigStore'
 import { useSip } from '../sip/react/useSip'
 import type { SipTransportProtocol } from '../sip/types'
 import { Sheet } from '../ui/Sheet'
@@ -11,8 +21,8 @@ import { friendlyError } from '../ui/errors'
 // Celular lê o QR com a câmera; no PC cola-se o link copiado no painel do PBX32.
 const IS_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent)
 
-type QrAccount = { user: string; pass: string; name: string; server: string; port: number }
-type LoginConfig = { username: string; password: string; server: string; port?: number; protocol: SipTransportProtocol }
+type QrAccount = { user: string; pass: string; name: string; server: string; port: number; id?: string | null }
+type LoginConfig = { username: string; password: string; server: string; port?: number; protocol: SipTransportProtocol; pbxId?: string }
 
 const TRANSPORTS: Array<{ value: SipTransportProtocol; label: string; hint: string }> = [
   { value: 'udp', label: 'UDP', hint: 'Padrão' },
@@ -90,7 +100,17 @@ export default function Entrar() {
     try {
       const cfg = await getCfg()
       await sip.connectAndRegister({ ...cfg, id: accountId(cfg) })
-      await saveAccount({ ...cfg, status: 'online' }, !addMode)
+      const saved = await saveAccount({ ...cfg, status: 'online' }, !addMode)
+      // só depois de a conta nova conectar: um login que falha não apaga a que funciona
+      const activeId = await loadActiveId()
+      for (const old of await staleCopies(saved)) {
+        await sip.removeAccount(old.id)
+        await removeAccount(old.id)
+        if (activeId === old.id) {
+          await saveActiveId(saved.id)
+          await sip.setActiveAccount(saved.id)
+        }
+      }
       navigate('/discador', { replace: true })
     } catch (err) {
       // erros do login por QR já vêm em português do Rust, como texto
@@ -113,7 +133,14 @@ export default function Entrar() {
     setQrLink('')
     void login(async () => {
       const a = await invoke<QrAccount>('qr_login', { link })
-      return { username: a.user, password: a.pass, server: a.server, port: a.port === 5060 ? undefined : a.port, protocol: 'udp' }
+      return {
+        username: a.user,
+        password: a.pass,
+        server: a.server,
+        port: a.port === 5060 ? undefined : a.port,
+        protocol: 'udp',
+        pbxId: a.id ?? undefined,
+      }
     })
   }
 

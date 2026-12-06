@@ -8,6 +8,8 @@ export interface SipConfig {
   status: 'online' | 'offline'
   port?: number
   protocol?: SipTransportProtocol
+  /** Identificação do PBX vinda do QR: não muda quando o endereço dele muda. */
+  pbxId?: string
 }
 
 /** Conta salva no aparelho. */
@@ -60,11 +62,18 @@ export async function saveAccount(cfg: SipConfig, makeActive = false): Promise<S
   const acc: SavedAccount = { ...cfg, id: accountId(cfg) }
   const list = await loadAccounts()
   const i = list.findIndex((a) => a.id === acc.id)
-  if (i >= 0) list[i] = acc
+  // login manual na mesma conta não apaga a identificação que veio do QR
+  if (i >= 0) list[i] = { ...acc, pbxId: acc.pbxId ?? list[i].pbxId }
   else list.push(acc)
   await setStorage(ACCOUNTS_KEY, list)
   if (makeActive || list.length === 1) await saveActiveId(acc.id)
   return acc
+}
+
+/** O mesmo ramal do mesmo PBX salvo com outro endereço (o PBX mudou de IP). */
+export async function staleCopies(acc: SavedAccount): Promise<SavedAccount[]> {
+  if (!acc.pbxId) return []
+  return (await loadAccounts()).filter((a) => a.id !== acc.id && a.pbxId === acc.pbxId && a.username === acc.username)
 }
 
 export async function removeAccount(id: string): Promise<void> {

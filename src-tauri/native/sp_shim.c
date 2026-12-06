@@ -108,6 +108,46 @@ static void on_reg_state2(pjsua_acc_id acc_id, pjsua_reg_info *info)
     emit(SP_EV_REG, acc_id, code, expires, reason, NULL);
 }
 
+/* Duas contas com o mesmo ramal (ex.: o PBX mudou de IP): o PJSIP desempata pela ordem. Fica com a do
+ * servidor que mandou o pedido; sem essa (servidor por nome), com uma que esteja registrada. */
+static void on_acc_find_for_incoming(const pjsip_rx_data *rdata, pjsua_acc_id *acc_id)
+{
+    pjsua_acc_id ids[PJSUA_MAX_ACC], online = PJSUA_INVALID_ID;
+    unsigned i, n = PJ_ARRAY_SIZE(ids), same = 0;
+    pj_bool_t chosen_online = PJ_FALSE;
+    pjsip_uri *uri = (pjsip_uri *)pjsip_uri_get_uri(rdata->msg_info.to->uri);
+    pj_str_t user, src = pj_str((char *)rdata->pkt_info.src_name);
+    pjsua_acc_id by_domain = PJSUA_INVALID_ID;
+
+    if (!PJSIP_URI_SCHEME_IS_SIP(uri) && !PJSIP_URI_SCHEME_IS_SIPS(uri)) return;
+    user = ((pjsip_sip_uri *)uri)->user;
+    if (pjsua_enum_accs(ids, &n) != PJ_SUCCESS) return;
+    for (i = 0; i < n; ++i) {
+        pjsua_acc_info ai;
+        char *at, *host_end;
+        pj_str_t u, host;
+        if (pjsua_acc_get_info(ids[i], &ai) != PJ_SUCCESS) continue;
+        at = (char *)pj_strchr(&ai.acc_uri, '@');
+        u.ptr = (char *)pj_strchr(&ai.acc_uri, ':');
+        if (!at || !u.ptr || u.ptr >= at) continue;
+        u.ptr++;
+        u.slen = at - u.ptr;
+        if (pj_strcmp(&u, &user) != 0) continue;
+        same++;
+        host.ptr = at + 1;
+        for (host_end = host.ptr; host_end < ai.acc_uri.ptr + ai.acc_uri.slen && !strchr(":;>", *host_end); ++host_end) {}
+        host.slen = host_end - host.ptr;
+        if (by_domain == PJSUA_INVALID_ID && pj_stricmp(&host, &src) == 0) by_domain = ids[i];
+        if (ai.status == PJSIP_SC_OK && ai.expires > 0) {
+            if (online == PJSUA_INVALID_ID) online = ids[i];
+            if (ids[i] == *acc_id) chosen_online = PJ_TRUE;
+        }
+    }
+    if (same < 2) return;
+    if (by_domain != PJSUA_INVALID_ID) *acc_id = by_domain;
+    else if (!chosen_online && online != PJSUA_INVALID_ID) *acc_id = online;
+}
+
 static void on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id, pjsip_rx_data *rdata)
 {
     pjsua_call_info ci;
@@ -190,6 +230,7 @@ int sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_age
     if (user_agent) cfg.user_agent = pj_str((char *)user_agent);
     cfg.cb.on_reg_state2 = &on_reg_state2;
     cfg.cb.on_incoming_call = &on_incoming_call;
+    cfg.cb.on_acc_find_for_incoming = &on_acc_find_for_incoming;
     cfg.cb.on_call_state = &on_call_state;
     cfg.cb.on_call_media_state = &on_call_media_state;
     cfg.cb.on_call_transfer_status = &on_call_transfer_status;

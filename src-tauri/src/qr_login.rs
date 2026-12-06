@@ -17,6 +17,9 @@ pub struct QrAccount {
     pub name: String,
     pub server: String,
     pub port: u16,
+    /// identificação fixa da placa (firmwares antigos não mandam)
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -143,6 +146,7 @@ mod tests {
         let body: String = iv.iter().chain(ct.iter()).map(|b| format!("{b:02x}")).collect();
         let a = decrypt(&body, T, &key).unwrap();
         assert_eq!((a.user.as_str(), a.pass.as_str(), a.port), ("100", "s3gr3d0", 5060));
+        assert_eq!(a.id, None);
         // outro token (dado associado) ou chave: falha
         assert!(decrypt(&body, &T.replace('0', "1"), &key).is_err());
         assert!(decrypt(&body, T, &[0u8; 16]).is_err());
