@@ -4,7 +4,7 @@
 //! ou ECHO_QR=echo://login?... (link do QR do PBX32: busca a conta como o app faz).
 //! Comandos pela entrada padrão, um por linha:
 //!   call N | answer | reject | hangup | hold | unhold | mute | unmute | dtmf D
-//!   xfer N | axfer N | add USER PASS (2ª conta) | active ID | unreg [ID] | snap | quit
+//!   xfer N | axfer N | add USER PASS (2ª conta) | reg TRANSPORTE [PORTA] [SHA256] | active ID | unreg [ID] | snap | quit
 //! Saída: uma linha JSON por snapshot (`S {...}`), DTMF recebido (`D x`) e resultado (`OK`/`ERR msg`).
 use echo_lib::sip::engine::{self, Credentials, Event};
 use std::io::{BufRead, Write};
@@ -88,6 +88,13 @@ fn main() {
             "axfer" => e.exec_blocking(move |e| e.transfer_attended(&a)).unwrap(),
             "add" => {
                 let c = creds(&a, &b);
+                e.exec_blocking(move |e| e.register(c)).unwrap()
+            }
+            // mesma conta por outro transporte (o que o login automático faz): reg TRANSPORTE [PORTA] [SHA256]
+            "reg" => {
+                let env = |k: &str| std::env::var(k).expect("ECHO_USER, ECHO_PASS e ECHO_SERVER");
+                let fp = it.next().map(String::from);
+                let c = creds_full(&env("ECHO_USER"), &env("ECHO_PASS"), env("ECHO_SERVER"), b.parse().ok(), Some(a), fp);
                 e.exec_blocking(move |e| e.register(c)).unwrap()
             }
             "active" => e.exec_blocking(move |e| e.set_active(&a)).unwrap(),

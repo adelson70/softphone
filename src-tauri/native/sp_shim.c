@@ -31,6 +31,9 @@ static sp_event_cb g_cb;
 static void *g_ud;
 static volatile int g_running;
 static volatile int g_muted;
+static pj_status_t pins_init(void);
+static void pins_reset(void);
+
 static pjsua_transport_id g_tp[3] = { PJSUA_INVALID_ID, PJSUA_INVALID_ID, PJSUA_INVALID_ID };
 
 #if defined(_MSC_VER)
@@ -95,17 +98,23 @@ void sp_set_mic_muted(int muted)
 
 /* --------------------------------------------------------------- callbacks */
 
+static int pin_failed(pjsua_acc_id acc_id);
+
 static void on_reg_state2(pjsua_acc_id acc_id, pjsua_reg_info *info)
 {
     char reason[128] = "";
     int code = 0, expires = 0;
-    PJ_UNUSED_ARG(acc_id);
     if (info && info->cbparam) {
         code = info->cbparam->code;
         expires = info->cbparam->is_unreg ? 0 : (int)info->cbparam->expiration;
         pjstr_copy(reason, sizeof(reason), &info->cbparam->reason);
         if (code == 0 && info->cbparam->status != PJ_SUCCESS)
             pj_strerror(info->cbparam->status, reason, sizeof(reason));
+    }
+    /* texto fixo, sem código: o app não troca para UDP diante de um certificado que não é o do PBX */
+    if ((code < 200 || code >= 300) && pin_failed(acc_id)) {
+        code = 0;
+        snprintf(reason, sizeof(reason), "certificado do servidor não confere");
     }
     emit(SP_EV_REG, acc_id, code, expires, reason, NULL);
 }
@@ -260,9 +269,11 @@ int sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_age
     media_cfg.thread_cnt = 1;
 
     st = pjsua_init(&cfg, &log_cfg, &media_cfg);
+    if (st == PJ_SUCCESS) st = pins_init();
     if (st == PJ_SUCCESS) st = pjsua_start();
     if (st != PJ_SUCCESS) {
         pjsua_destroy();
+        pins_reset();
         g_cb = NULL; g_ud = NULL;
         return st;
     }
@@ -288,6 +299,7 @@ void sp_destroy(void)
     pjsua_call_hangup_all();
     g_running = 0;
     pjsua_destroy();
+    pins_reset();
     g_tp[0] = g_tp[1] = g_tp[2] = PJSUA_INVALID_ID;
     g_cb = NULL; g_ud = NULL;
 }
@@ -346,24 +358,40 @@ static void sha256(const uint8_t *d, size_t n, uint8_t out[32])
  * Conferido quando a conexão TLS sobe (on_transport_state), antes de o PJSIP mandar o REGISTER:
  * o on_verify_cb do PJSIP só existe no backend OpenSSL; assim vale também com mbedTLS (Android) e Apple. */
 #define SP_PINS 8
-static struct { char name[64]; char ip[64]; char fp[65]; } g_pins[SP_PINS];
+/* bad: a última conexão TLS a ele mostrou outro certificado (o registro que falhar diz isso, e não cai para UDP) */
+static struct { char name[64]; char ip[64]; char fp[65]; int bad; } g_pins[SP_PINS];
+/* Conexões TLS abertas e o certificado de cada uma. O PJSIP reaproveita a conexão para outra conta do mesmo
+ * servidor: uma aberta sem certificado fixado (login manual) não pode servir a uma conta que o fixa (QR).
+ * tp só é comparado, nunca acessado por aqui. */
+#define SP_TLS_CONNS 32
+static struct { const void *tp; char ip[64]; char fp[65]; } g_tls[SP_TLS_CONNS];
 static pj_mutex_t *g_pin_lock;
-static pj_pool_t *g_pin_pool;
 
+static pj_status_t pins_init(void)
+{
+    pj_pool_t *pool = pjsua_pool_create("pins", 256, 256);
+    return pool ? pj_mutex_create_simple(pool, "pins", &g_pin_lock) : PJ_ENOMEM;
+}
+
+/* depois do pjsua_destroy: a trava era de um pool que já não existe */
+static void pins_reset(void)
+{
+    g_pin_lock = NULL;
+    memset(g_pins, 0, sizeof(g_pins));
+    memset(g_tls, 0, sizeof(g_tls));
+}
+
+/* 0 = fixado; PJ_ERESOLVE; SP_ECERT = já há conexão aberta com ele mostrando outro certificado */
 static int pin_set(const char *name, const char *fp)
 {
-    int i, slot = -1;
+    int i, slot = -1, st = PJ_SUCCESS;
     char ip[64] = "";
     pj_str_t n = pj_str((char *)name);
     pj_addrinfo ai;
     unsigned cnt = 1;
     /* o PJSIP conecta no IPv4 do nome; sem resolver não há como casar a conexão: recusa a conta */
-    if (pj_getaddrinfo(pj_AF_INET(), &n, &cnt, &ai) != PJ_SUCCESS || cnt == 0) return -1;
+    if (pj_getaddrinfo(pj_AF_INET(), &n, &cnt, &ai) != PJ_SUCCESS || cnt == 0) return PJ_ERESOLVE;
     pj_sockaddr_print(&ai.ai_addr, ip, sizeof(ip), 0);
-    if (!g_pin_lock) {
-        g_pin_pool = pjsua_pool_create("pins", 256, 256);
-        if (!g_pin_pool || pj_mutex_create_simple(g_pin_pool, "pins", &g_pin_lock) != PJ_SUCCESS) return -1;
-    }
     pj_mutex_lock(g_pin_lock);
     for (i = 0; i < SP_PINS; i++) {
         if (strcmp(g_pins[i].name, name) == 0) { slot = i; break; }
@@ -373,20 +401,43 @@ static int pin_set(const char *name, const char *fp)
     snprintf(g_pins[slot].name, sizeof(g_pins[slot].name), "%s", name);
     snprintf(g_pins[slot].ip, sizeof(g_pins[slot].ip), "%s", ip);
     snprintf(g_pins[slot].fp, sizeof(g_pins[slot].fp), "%s", fp);
+    g_pins[slot].bad = 0;
+    for (i = 0; i < SP_TLS_CONNS; i++)
+        if (g_tls[i].tp && strcmp(g_tls[i].ip, ip) == 0 && strcmp(g_tls[i].fp, fp) != 0) st = SP_ECERT;
     pj_mutex_unlock(g_pin_lock);
-    return 0;
+    return st;
 }
 
-/* 1 = certificado confere, 0 = não confere ou ilegível */
-static int cert_matches(const pj_ssl_cert_info *ci, const char *pin)
+/* 1 = a conta é de um servidor fixado cujo certificado acabou de não conferir (consome a marca) */
+static int pin_failed(pjsua_acc_id acc_id)
 {
-    char b64[4096], hex[65];
+    pjsua_acc_info ai;
+    char host[64];
+    const char *at;
+    int i, bad = 0;
+    if (!g_pin_lock || pjsua_acc_get_info(acc_id, &ai) != PJ_SUCCESS) return 0;
+    pjstr_copy(host, sizeof(host), &ai.acc_uri);
+    at = strchr(host, '@');
+    if (!at) return 0;
+    at++;
+    pj_mutex_lock(g_pin_lock);
+    for (i = 0; i < SP_PINS; i++)
+        if (g_pins[i].bad && strcmp(g_pins[i].name, at) == 0) { g_pins[i].bad = 0; bad = 1; }
+    pj_mutex_unlock(g_pin_lock);
+    return bad;
+}
+
+/* SHA-256 (hex) do certificado; "" = ilegível */
+static void cert_fp(const pj_ssl_cert_info *ci, char hex[65])
+{
+    char b64[4096];
     pj_uint8_t der[3072], md[32];
     int i, n = 0, der_len = sizeof(der);
     const pj_str_t *raw;
     pj_str_t in;
 
-    if (!ci || ci->raw.slen <= 0) return 0;
+    hex[0] = '\0';
+    if (!ci || ci->raw.slen <= 0) return;
     raw = &ci->raw;
     for (i = 0; i < raw->slen && n < (int)sizeof(b64) - 1; i++) {
         char ch = raw->ptr[i];
@@ -399,33 +450,53 @@ static int cert_matches(const pj_ssl_cert_info *ci, const char *pin)
     }
     in.ptr = b64;
     in.slen = n;
-    if (n == 0 || pj_base64_decode(&in, der, &der_len) != PJ_SUCCESS) return 0;
+    if (n == 0 || pj_base64_decode(&in, der, &der_len) != PJ_SUCCESS) return;
     sha256(der, (size_t)der_len, md);
     for (i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
-    return strcmp(hex, pin) == 0;
 }
 
 static void on_transport_state(pjsip_transport *tp, pjsip_transport_state state, const pjsip_transport_state_info *info)
 {
-    char ip[64], name[64], pin[65] = "";
+    char ip[64], name[64], pin[65] = "", fp[65];
     const pjsip_tls_state_info *tls;
-    int i;
+    int i, kept = 0;
 
-    if (state != PJSIP_TP_STATE_CONNECTED || !PJSIP_TRANSPORT_IS_SECURE(tp) || tp->dir != PJSIP_TP_DIR_OUTGOING || !g_pin_lock)
+    if (!PJSIP_TRANSPORT_IS_SECURE(tp) || tp->dir != PJSIP_TP_DIR_OUTGOING || !g_pin_lock) return;
+    if (state != PJSIP_TP_STATE_CONNECTED) {  /* caiu ou está saindo: o PJSIP não a reaproveita mais */
+        pj_mutex_lock(g_pin_lock);
+        for (i = 0; i < SP_TLS_CONNS; i++)
+            if (g_tls[i].tp == tp) g_tls[i].tp = NULL;
+        pj_mutex_unlock(g_pin_lock);
         return;
+    }
+    tls = info ? (const pjsip_tls_state_info *)info->ext_info : NULL;
+    cert_fp(tls && tls->ssl_sock_info ? tls->ssl_sock_info->remote_cert_info : NULL, fp);
     pj_sockaddr_print(&tp->key.rem_addr, ip, sizeof(ip), 0);
     pjstr_copy(name, sizeof(name), &tp->remote_name.host);
     pj_mutex_lock(g_pin_lock);
     for (i = 0; i < SP_PINS; i++)
         if (g_pins[i].name[0] && (strcmp(g_pins[i].ip, ip) == 0 || strcmp(g_pins[i].name, name) == 0))
             snprintf(pin, sizeof(pin), "%s", g_pins[i].fp);
+    if (!pin[0] || strcmp(fp, pin) == 0)
+        for (i = 0; i < SP_TLS_CONNS && !kept; i++)
+            if (!g_tls[i].tp) {
+                g_tls[i].tp = tp;
+                snprintf(g_tls[i].ip, sizeof(g_tls[i].ip), "%s", ip);
+                snprintf(g_tls[i].fp, sizeof(g_tls[i].fp), "%s", fp);
+                kept = 1;
+            }
     pj_mutex_unlock(g_pin_lock);
-    if (!pin[0]) return;
-
-    tls = info ? (const pjsip_tls_state_info *)info->ext_info : NULL;
-    if (tls && tls->ssl_sock_info && cert_matches(tls->ssl_sock_info->remote_cert_info, pin)) return;
+    if (kept) return;
+    if (!pin[0] || strcmp(fp, pin) == 0) {  /* sem lugar para lembrar dela: não dá para garantir a conferência */
+        pjsip_transport_shutdown(tp);
+        return;
+    }
     /* fecha antes de qualquer mensagem sair: o REGISTER pendente falha e a conta mostra erro */
     PJ_LOG(2, ("sp_shim", "TLS: certificado de %s não é o fixado; conexão recusada", ip));
+    pj_mutex_lock(g_pin_lock);
+    for (i = 0; i < SP_PINS; i++)
+        if (g_pins[i].name[0] && (strcmp(g_pins[i].ip, ip) == 0 || strcmp(g_pins[i].name, name) == 0)) g_pins[i].bad = 1;
+    pj_mutex_unlock(g_pin_lock);
     pjsip_transport_shutdown(tp);
 }
 
@@ -461,7 +532,7 @@ int sp_account_add(const sp_account_cfg *c, int *acc_id)
     if (st != PJ_SUCCESS) return st;
 
     default_port = c->transport == SP_TP_TLS ? 5061 : 5060;
-    if (c->transport == SP_TP_TLS && c->tls_fp && c->tls_fp[0] && pin_set(c->domain, c->tls_fp) != 0) return PJ_EINVAL;
+    if (c->transport == SP_TP_TLS && c->tls_fp && c->tls_fp[0] && (st = pin_set(c->domain, c->tls_fp)) != PJ_SUCCESS) return st;
     if (c->port > 0 && c->port != default_port) snprintf(port, sizeof(port), ":%d", c->port);
 
     snprintf(id, sizeof(id), "sip:%s@%s", c->username, c->domain);
@@ -591,6 +662,7 @@ void sp_strerror(int status, char *buf, int len)
 {
     pj_str_t s;
     if (!buf || len <= 0) return;
+    if (status == SP_ECERT) { snprintf(buf, (size_t)len, "certificado do servidor não confere"); return; }
     s = pj_strerror(status, buf, (pj_size_t)len);
     if (s.slen < len) buf[s.slen] = '\0'; else buf[len - 1] = '\0';
 }

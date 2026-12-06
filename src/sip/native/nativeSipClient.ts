@@ -81,8 +81,11 @@ export class NativeSipClient implements ISipClient {
   async connectAndRegister(credentials: SipCredentials): Promise<void> {
     await this.ensureListener()
     this.domain = credentials.server
+    // Mesma conta de novo (outro transporte): o resultado da tentativa anterior não vale para esta.
+    const id = NativeSipClient.idOf(credentials)
+    this.snapshot = { ...this.snapshot, accounts: this.snapshot.accounts?.filter((a) => a.id !== id) }
     await this.add(credentials)
-    await this.waitAccount(NativeSipClient.idOf(credentials))
+    await this.waitAccount(id)
   }
 
   /** Registra várias contas de uma vez; aguarda só a indicada (se houver). */

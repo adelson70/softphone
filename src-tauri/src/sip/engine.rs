@@ -510,7 +510,14 @@ impl Engine {
         let key = c.id.clone().filter(|k| !k.trim().is_empty()).unwrap_or_else(|| format!("{}@{domain}", c.username.trim()));
 
         // Mesmo id: substitui a conta anterior.
-        if let Some(old) = self.update(|st| st.accounts.iter_mut().find(|a| a.info.id == key).and_then(|a| a.acc.take())) {
+        // Já sai como "conectando": a UI não pode tomar o erro da tentativa anterior pelo desta.
+        let old = self.update(|st| {
+            let a = st.accounts.iter_mut().find(|a| a.info.id == key)?;
+            a.info.connection = Connection::Connecting;
+            a.info.last_error = None;
+            a.acc.take()
+        });
+        if let Some(old) = old {
             unsafe { sp_account_del(old) };
         }
 

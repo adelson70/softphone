@@ -12,6 +12,8 @@ export interface SipConfig {
   pbxId?: string
   /** TLS: certificado fixado do PBX (SHA-256, hex), vindo do QR. */
   tlsFp?: string
+  /** Transporte achado pelo modo automático (TLS, UDP, TCP), não escolhido pela pessoa. */
+  autoTransport?: boolean
 }
 
 /** Conta salva no aparelho. */

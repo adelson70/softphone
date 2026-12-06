@@ -42,6 +42,9 @@ export function SipProvider({ children }: PropsWithChildren) {
   const [callDurationSec, setCallDurationSec] = useState(0)
   const [speakerOn, setSpeakerOn] = useState(false)
   const [currentProtocol, setCurrentProtocol] = useState<SipTransportProtocol>('wss')
+  // O login pode trocar de transporte sem novo render: o estado da closure ainda seria o antigo e o núcleo,
+  // que é o mesmo para UDP/TCP/TLS, seria desligado no meio da segunda tentativa.
+  const protocolRef = useRef<SipTransportProtocol>('wss')
 
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null)
   const clientRef = useRef<ISipClient | null>(null)
@@ -54,7 +57,7 @@ export function SipProvider({ children }: PropsWithChildren) {
   const getOrCreateClient = useCallback((protocol: SipTransportProtocol): ISipClient => {
     // Se protocolo mudou ou cliente não existe, cria novo
     // Só troca de cliente quando muda o backend (nativo <-> sip.js): UDP/TCP/TLS compartilham o núcleo.
-    if (!clientRef.current || requiresNative(currentProtocol) !== requiresNative(protocol)) {
+    if (!clientRef.current || requiresNative(protocolRef.current) !== requiresNative(protocol)) {
       // Limpar cliente anterior se existir
       if (clientRef.current) {
         clientRef.current.unregisterAndDisconnect().catch(() => {})
@@ -70,11 +73,12 @@ export function SipProvider({ children }: PropsWithChildren) {
           setSnapshot(snap)
         },
       })
+      protocolRef.current = protocol
       setCurrentProtocol(protocol)
     }
 
     return clientRef.current
-  }, [currentProtocol])
+  }, [])
 
   // Timer simples (UI)
   useEffect(() => {
@@ -153,7 +157,7 @@ export function SipProvider({ children }: PropsWithChildren) {
       connectAndRegister: async (credentials) => {
         const protocol = credentials.protocol ?? 'wss'
         const hasOthers = (snapshot.accounts?.length ?? 0) > 0 || snapshot.connection === 'registered'
-        if (hasOthers && requiresNative(currentProtocol) !== requiresNative(protocol)) {
+        if (hasOthers && requiresNative(protocolRef.current) !== requiresNative(protocol)) {
           throw new Error('Contas WSS não podem ser usadas junto com contas UDP/TCP/TLS')
         }
         const client = getOrCreateClient(protocol)
@@ -271,7 +275,7 @@ export function SipProvider({ children }: PropsWithChildren) {
         await client.transferAttended(target)
       },
     }
-  }, [snapshot, view, run, callDurationSec, speakerOn, isNativeBackend, getOrCreateClient, currentProtocol])
+  }, [snapshot, view, run, callDurationSec, speakerOn, isNativeBackend, getOrCreateClient])
 
   return (
     <SipContext.Provider value={value}>

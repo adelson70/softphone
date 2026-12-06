@@ -31,6 +31,9 @@ typedef struct sp_event {
 
 typedef void (*sp_event_cb)(void *user_data, const sp_event *ev);
 
+/* sp_account_add: já há conexão TLS com o servidor, com certificado diferente do fixado */
+#define SP_ECERT (-7001)
+
 enum sp_transport { SP_TP_UDP = 0, SP_TP_TCP = 1, SP_TP_TLS = 2 };
 
 typedef struct sp_account_cfg {

@@ -13,6 +13,7 @@ import {
   staleCopies,
   toCredentials,
 } from '../sip/config/sipConfigStore'
+import { automaticPlan, connectFirst, type LoginConfig } from '../sip/config/loginPlan'
 import { useSip } from '../sip/react/useSip'
 import type { SipTransportProtocol } from '../sip/types'
 import { Sheet } from '../ui/Sheet'
@@ -22,10 +23,11 @@ import { friendlyError } from '../ui/errors'
 const IS_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent)
 
 type QrAccount = { user: string; pass: string; name: string; server: string; port: number; id?: string | null; tlsPort?: number | null; fp?: string | null }
-type LoginConfig = { username: string; password: string; server: string; port?: number; protocol: SipTransportProtocol; pbxId?: string; tlsFp?: string }
+type TransportChoice = SipTransportProtocol | 'auto'
 
-const TRANSPORTS: Array<{ value: SipTransportProtocol; label: string; hint: string }> = [
-  { value: 'udp', label: 'UDP', hint: 'Padrão' },
+const TRANSPORTS: Array<{ value: TransportChoice; label: string; hint: string }> = [
+  { value: 'auto', label: 'Automático', hint: 'TLS, depois UDP e TCP' },
+  { value: 'udp', label: 'UDP', hint: 'Sem criptografia' },
   { value: 'tcp', label: 'TCP', hint: 'Redes restritas' },
   { value: 'tls', label: 'TLS', hint: 'Criptografado' },
   { value: 'wss', label: 'WSS', hint: 'WebRTC' },
@@ -41,7 +43,7 @@ export default function Entrar() {
   const [password, setPassword] = useState('')
   const [server, setServer] = useState('')
   const [port, setPort] = useState('')
-  const [protocol, setProtocol] = useState<SipTransportProtocol>('udp')
+  const [protocol, setProtocol] = useState<TransportChoice>('auto')
   const [showPass, setShowPass] = useState(false)
   const [advanced, setAdvanced] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -59,7 +61,9 @@ export default function Entrar() {
       setPassword(cfg.password ?? '')
       setServer(cfg.server ?? '')
       setPort(cfg.port && cfg.port !== 5060 ? String(cfg.port) : '')
-      setProtocol(cfg.protocol ?? 'udp')
+      // UDP salvo por versão anterior era só o padrão dela, não uma escolha
+      const auto = cfg.autoTransport ?? (cfg.protocol ?? 'udp') === 'udp'
+      setProtocol(auto ? 'auto' : (cfg.protocol ?? 'auto'))
     })
     return () => {
       alive = false
@@ -94,12 +98,14 @@ export default function Entrar() {
   const portValid = portNum === undefined || (Number.isInteger(portNum) && portNum > 0 && portNum < 65536)
   const canSubmit = user.trim() && password && server.trim() && portValid && !busy
 
-  async function login(getCfg: () => Promise<LoginConfig>) {
+  // getCfg devolve uma configuração ou, em ordem de preferência, várias (TLS, UDP e TCP): a seguinte só é
+  // tentada se a anterior falhar por transporte. Mesmo id: a nova substitui a que falhou no núcleo.
+  async function login(getCfg: () => Promise<LoginConfig | LoginConfig[]>) {
     setError(null)
     setBusy(true)
     try {
-      const cfg = await getCfg()
-      await sip.connectAndRegister({ ...cfg, id: accountId(cfg) })
+      const got = await getCfg()
+      const cfg = await connectFirst(Array.isArray(got) ? got : [got], (c) => sip.connectAndRegister({ ...c, id: accountId(c) }))
       const saved = await saveAccount({ ...cfg, status: 'online' }, !addMode)
       // só depois de a conta nova conectar: um login que falha não apaga a que funciona
       const activeId = await loadActiveId()
@@ -124,7 +130,12 @@ export default function Entrar() {
   function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!canSubmit) return
-    void login(async () => ({ username: user.trim(), password, server: server.trim(), port: portNum, protocol }))
+    void login(async () => {
+      const base = { username: user.trim(), password, server: server.trim(), port: portNum }
+      // conta que já entrou por QR: o certificado fixado continua valendo no login manual
+      const tlsFp = (await loadAccounts()).find((a) => a.id === accountId(base))?.tlsFp
+      return protocol === 'auto' ? automaticPlan({ ...base, tlsFp }) : { ...base, tlsFp, protocol, autoTransport: false }
+    })
   }
 
   // O PBX entrega a conta uma única vez, cifrada com a chave do QR (ver src-tauri/src/qr_login.rs).
@@ -133,17 +144,15 @@ export default function Entrar() {
     setQrLink('')
     void login(async () => {
       const a = await invoke<QrAccount>('qr_login', { link })
-      // PBX com TLS: SIP cifrado e só o certificado dele (a impressão digital vem cifrada no QR)
-      const tls = !!(a.tlsPort && a.fp)
-      return {
-        username: a.user,
-        password: a.pass,
-        server: a.server,
-        port: tls ? (a.tlsPort === 5061 ? undefined : a.tlsPort ?? undefined) : a.port === 5060 ? undefined : a.port,
-        protocol: tls ? 'tls' : 'udp',
-        pbxId: a.id ?? undefined,
-        tlsFp: tls ? a.fp ?? undefined : undefined,
-      }
+      // PBX com TLS: primeiro SIP cifrado e só o certificado dele (a impressão digital vem cifrada no QR);
+      // se o TLS não conectar (porta fechada, núcleo sem TLS), UDP e TCP. A conta do QR vale uma vez: todas as
+      // configurações saem da mesma resposta.
+      const base = { username: a.user, password: a.pass, server: a.server, pbxId: a.id ?? undefined, autoTransport: true }
+      const udp: LoginConfig = { ...base, port: a.port === 5060 ? undefined : a.port, protocol: 'udp' }
+      const tcp: LoginConfig = { ...udp, protocol: 'tcp' }
+      if (!(a.tlsPort && a.fp)) return [udp, tcp]
+      const tls: LoginConfig = { ...base, port: a.tlsPort === 5061 ? undefined : a.tlsPort, protocol: 'tls', tlsFp: a.fp }
+      return [tls, udp, tcp]
     })
   }
 
@@ -248,7 +257,7 @@ export default function Entrar() {
             </button>
             <button type="button" onClick={() => setAdvanced(true)} className="btn-ghost w-full text-sm text-muted">
               <SlidersHorizontal size={17} />
-              Avançado · {protocol.toUpperCase()}
+              Avançado · {protocol === 'auto' ? 'Automático' : protocol.toUpperCase()}
               {portNum ? ` · ${portNum}` : ''}
             </button>
           </div>
@@ -300,7 +309,7 @@ export default function Entrar() {
             onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
             onKeyDown={(e) => e.key === 'Enter' && setAdvanced(false)}
             enterKeyHint="done"
-            placeholder={protocol === 'tls' ? '5061 (padrão)' : protocol === 'wss' ? '8089' : '5060 (padrão)'}
+            placeholder={protocol === 'tls' ? '5061 (padrão)' : protocol === 'wss' ? '8089' : protocol === 'auto' ? 'Padrão' : '5060 (padrão)'}
             inputMode="numeric"
           />
         </label>
