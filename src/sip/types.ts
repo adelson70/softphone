@@ -15,6 +15,8 @@ export type SipCredentials = {
   wsPath?: string
   /** Protocolo de transporte quando `server` não for URL completa. Padrão: wss */
   protocol?: SipTransportProtocol
+  /** TLS: SHA-256 (hex) do certificado do servidor; só ele é aceito (login por QR do PBX32) */
+  tlsFp?: string
 }
 
 export type SipConnectionState = 'idle' | 'connecting' | 'connected' | 'registered' | 'unregistered' | 'error'

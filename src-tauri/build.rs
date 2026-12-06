@@ -95,6 +95,10 @@ fn main() {
     if target.contains("apple") {
         println!("cargo:rustc-link-lib=c++");
     }
+    if target.contains("android") {
+        // Android 15+ em aparelhos de página de 16 KB: segmentos LOAD da .so alinhados a 16 KB.
+        println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
+    }
 
     tauri_build::build()
 }

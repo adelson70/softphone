@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 
 /**
  * Aviso de chamada recebida, chamado pelo núcleo Rust (call_alert.rs) via JNI: funciona com o app em
@@ -39,10 +40,25 @@ object CallNotifier {
   /** Chamada tocando agora (nome, número), para reexibir o aviso se o app sair da tela. */
   @Volatile private var ringing: Pair<String, String>? = null
 
+  /** Há chamada (tocando ou em curso): só então o app pode aparecer sobre a tela bloqueada. */
+  @Volatile var inCall = false
+    private set
+  /** Atividade na tela, para tirá-la de cima da tela bloqueada quando a chamada acaba. */
+  @Volatile var activity: WeakReference<MainActivity>? = null
+
   @JvmStatic
   fun onCallState(context: Context, ringing: Boolean, name: String, number: String) {
     this.ringing = if (ringing) name to number else null
+    if (ringing) inCall = true
     refresh(context)
+  }
+
+  /** Núcleo sem chamada (atendida e encerrada, ou perdida). */
+  @JvmStatic
+  fun onIdle() {
+    inCall = false
+    val a = activity?.get() ?: return
+    a.runOnUiThread { a.showOverLockScreen(false) }
   }
 
   fun refresh(context: Context) {

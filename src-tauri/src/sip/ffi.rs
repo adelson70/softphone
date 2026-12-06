@@ -50,6 +50,7 @@ pub struct SpAccountCfg {
     pub srtp: c_int,
     pub stun: *const c_char,
     pub reg_timeout: c_int,
+    pub tls_fp: *const c_char,
 }
 
 extern "C" {

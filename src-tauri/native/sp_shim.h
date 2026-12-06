@@ -43,6 +43,7 @@ typedef struct sp_account_cfg {
     int srtp;              /* 0 = desligado, 1 = opcional, 2 = obrigatório */
     const char *stun;      /* opcional, "host:porta" */
     int reg_timeout;       /* segundos; 0 = 300 */
+    const char *tls_fp;    /* opcional: SHA-256 (hex) do certificado do servidor; TLS só aceita este */
 } sp_account_cfg;
 
 int  sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_agent);

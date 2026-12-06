@@ -63,7 +63,7 @@ export class NativeSipClient implements ISipClient {
   private async add(c: SipCredentials) {
     const transport = c.protocol === 'wss' ? 'udp' : (c.protocol ?? 'udp')
     await invoke('sip_register', {
-      credentials: { id: NativeSipClient.idOf(c), username: c.username, password: c.password, server: c.server, port: c.port, transport },
+      credentials: { id: NativeSipClient.idOf(c), username: c.username, password: c.password, server: c.server, port: c.port, transport, tlsFp: c.tlsFp },
     })
   }
 

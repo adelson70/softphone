@@ -20,6 +20,11 @@ pub struct QrAccount {
     /// identificação fixa da placa (firmwares antigos não mandam)
     #[serde(default)]
     pub id: Option<String>,
+    /// SIP/TLS: porta e SHA-256 do certificado do PBX (firmwares sem TLS não mandam)
+    #[serde(default, rename = "tlsPort")]
+    pub tls_port: Option<u16>,
+    #[serde(default)]
+    pub fp: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]

@@ -1,6 +1,6 @@
 //! Núcleo do Echo sem interface, para testes manuais/automatizados contra um PBX real.
 //!
-//! Credenciais por ambiente: ECHO_USER, ECHO_PASS, ECHO_SERVER, [ECHO_PORT], [ECHO_TRANSPORT],
+//! Credenciais por ambiente: ECHO_USER, ECHO_PASS, ECHO_SERVER, [ECHO_PORT], [ECHO_TRANSPORT], [ECHO_TLS_FP],
 //! ou ECHO_QR=echo://login?... (link do QR do PBX32: busca a conta como o app faz).
 //! Comandos pela entrada padrão, um por linha:
 //!   call N | answer | reject | hangup | hold | unhold | mute | unmute | dtmf D
@@ -14,16 +14,21 @@ fn creds(user: &str, pass: &str) -> Credentials {
 }
 
 fn creds_at(user: &str, pass: &str, server: String, port: Option<u16>) -> Credentials {
+    creds_full(user, pass, server, port, std::env::var("ECHO_TRANSPORT").ok(), std::env::var("ECHO_TLS_FP").ok())
+}
+
+fn creds_full(user: &str, pass: &str, server: String, port: Option<u16>, transport: Option<String>, tls_fp: Option<String>) -> Credentials {
     Credentials {
         id: None,
         username: user.into(),
         password: pass.into(),
         server,
         port,
-        transport: std::env::var("ECHO_TRANSPORT").ok(),
+        transport,
         auth_user: None,
         srtp: None,
         stun: None,
+        tls_fp,
     }
 }
 
@@ -45,7 +50,11 @@ fn main() {
         Ok(link) => match echo_lib::qr_login::fetch_account(&link) {
             Ok(a) => {
                 out(format!("QR ok: ramal {} ({}) em {}:{}", a.user, a.name, a.server, a.port));
-                creds_at(&a.user, &a.pass, a.server, Some(a.port))
+                match (a.tls_port, a.fp) {
+                    // como o app: PBX com TLS entra por TLS, fixando o certificado
+                    (Some(tp), Some(fp)) => creds_full(&a.user, &a.pass, a.server, Some(tp), Some("tls".into()), Some(fp)),
+                    _ => creds_at(&a.user, &a.pass, a.server, Some(a.port)),
+                }
             }
             Err(e) => {
                 out(format!("ERR QR: {e}"));

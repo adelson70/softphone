@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +54,8 @@ class MainActivity : TauriActivity() {
 
     // Segundo plano: serviço em primeiro plano mantém o processo e o registro SIP vivos.
     EchoService.start(this)
+    CallNotifier.activity = WeakReference(this)
+    askFullScreenIntent()
     askBatteryExemption()
     handleCallIntent(intent)
   }
@@ -80,14 +83,20 @@ class MainActivity : TauriActivity() {
   /** Aberto pela notificação de chamada: liga a tela, passa da tela de bloqueio e executa o botão tocado. */
   private fun handleCallIntent(intent: Intent?) {
     if (intent?.getBooleanExtra(CallNotifier.EXTRA_CALL, false) != true) return
-    showOverLockScreen(true)
+    // Aviso tocado depois de a chamada acabar: abre normalmente, sem passar da tela de bloqueio.
+    if (CallNotifier.inCall) showOverLockScreen(true)
     val action = intent.getIntExtra(CallNotifier.EXTRA_ACTION, 0)
     intent.removeExtra(CallNotifier.EXTRA_ACTION)
     intent.removeExtra(CallNotifier.EXTRA_CALL)
     if (action != 0) CallNotifier.nativeAction(action)
   }
 
-  private fun showOverLockScreen(on: Boolean) {
+  override fun onDestroy() {
+    if (CallNotifier.activity?.get() === this) CallNotifier.activity = null
+    super.onDestroy()
+  }
+
+  fun showOverLockScreen(on: Boolean) {
     if (Build.VERSION.SDK_INT >= 27) {
       setShowWhenLocked(on)
       setTurnScreenOn(on)
@@ -95,6 +104,22 @@ class MainActivity : TauriActivity() {
       @Suppress("DEPRECATION")
       val f = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
       if (on) window.addFlags(f) else window.clearFlags(f)
+    }
+  }
+
+  /**
+   * Android 14+: a tela cheia de chamada depende de permissão que vem negada para apps fora da Play Store.
+   * Sem ela, a chamada com a tela apagada vira só uma notificação. Pede uma vez.
+   */
+  private fun askFullScreenIntent() {
+    if (Build.VERSION.SDK_INT < 34) return
+    if (getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent()) return
+    val prefs = getSharedPreferences("echo", MODE_PRIVATE)
+    if (prefs.getBoolean("asked_fsi", false)) return
+    prefs.edit().putBoolean("asked_fsi", true).apply()
+    try {
+      startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
+    } catch (_: Exception) {
     }
   }
 

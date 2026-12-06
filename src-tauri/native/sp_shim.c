@@ -11,6 +11,7 @@
  */
 #include "sp_shim.h"
 #include <pjsua-lib/pjsua.h>
+#include <pjlib-util/base64.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef __ANDROID__
@@ -25,6 +26,7 @@ static void android_log(int level, const char *data, int len)
 
 #define THIS_FILE "sp_shim"
 
+static void on_transport_state(pjsip_transport *tp, pjsip_transport_state state, const pjsip_transport_state_info *info);
 static sp_event_cb g_cb;
 static void *g_ud;
 static volatile int g_running;
@@ -229,6 +231,7 @@ int sp_init(sp_event_cb cb, void *user_data, int log_level, const char *user_age
     cfg.thread_cnt = 1;
     if (user_agent) cfg.user_agent = pj_str((char *)user_agent);
     cfg.cb.on_reg_state2 = &on_reg_state2;
+    cfg.cb.on_transport_state = &on_transport_state;
     cfg.cb.on_incoming_call = &on_incoming_call;
     cfg.cb.on_acc_find_for_incoming = &on_acc_find_for_incoming;
     cfg.cb.on_call_state = &on_call_state;
@@ -293,6 +296,139 @@ int sp_is_running(void) { return g_running; }
 
 /* --------------------------------------------------------------- conta */
 
+/* ------------------------------------------------- certificado fixado */
+
+/* SHA-256 (FIPS 180-4) próprio: o mesmo resultado com OpenSSL, mbedTLS ou Apple por baixo. */
+static const uint32_t K256[64] = {
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha256_block(uint32_t h[8], const uint8_t *p)
+{
+    uint32_t w[64], a, b, c, d, e, f, g, k, t1, t2;
+    int i;
+    for (i = 0; i < 16; i++) w[i] = (uint32_t)p[4*i] << 24 | (uint32_t)p[4*i+1] << 16 | (uint32_t)p[4*i+2] << 8 | p[4*i+3];
+    for (i = 16; i < 64; i++)
+        w[i] = w[i-16] + (ROR(w[i-15], 7) ^ ROR(w[i-15], 18) ^ (w[i-15] >> 3)) + w[i-7] +
+               (ROR(w[i-2], 17) ^ ROR(w[i-2], 19) ^ (w[i-2] >> 10));
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; k = h[7];
+    for (i = 0; i < 64; i++) {
+        t1 = k + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i];
+        t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+}
+static void sha256(const uint8_t *d, size_t n, uint8_t out[32])
+{
+    uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    uint8_t last[128];
+    size_t i, rest = n % 64, tail;
+    uint64_t bits = (uint64_t)n * 8;
+    for (i = 0; i + 64 <= n; i += 64) sha256_block(h, d + i);
+    memset(last, 0, sizeof(last));
+    memcpy(last, d + n - rest, rest);
+    last[rest] = 0x80;
+    tail = rest < 56 ? 64 : 128;
+    for (i = 0; i < 8; i++) last[tail - 1 - i] = (uint8_t)(bits >> (8 * i));
+    sha256_block(h, last);
+    if (tail == 128) sha256_block(h, last + 64);
+    for (i = 0; i < 32; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+
+/* Servidores com certificado fixado: nome configurado + IPv4 resolvido -> SHA-256 do DER.
+ * Conferido quando a conexão TLS sobe (on_transport_state), antes de o PJSIP mandar o REGISTER:
+ * o on_verify_cb do PJSIP só existe no backend OpenSSL; assim vale também com mbedTLS (Android) e Apple. */
+#define SP_PINS 8
+static struct { char name[64]; char ip[64]; char fp[65]; } g_pins[SP_PINS];
+static pj_mutex_t *g_pin_lock;
+static pj_pool_t *g_pin_pool;
+
+static int pin_set(const char *name, const char *fp)
+{
+    int i, slot = -1;
+    char ip[64] = "";
+    pj_str_t n = pj_str((char *)name);
+    pj_addrinfo ai;
+    unsigned cnt = 1;
+    /* o PJSIP conecta no IPv4 do nome; sem resolver não há como casar a conexão: recusa a conta */
+    if (pj_getaddrinfo(pj_AF_INET(), &n, &cnt, &ai) != PJ_SUCCESS || cnt == 0) return -1;
+    pj_sockaddr_print(&ai.ai_addr, ip, sizeof(ip), 0);
+    if (!g_pin_lock) {
+        g_pin_pool = pjsua_pool_create("pins", 256, 256);
+        if (!g_pin_pool || pj_mutex_create_simple(g_pin_pool, "pins", &g_pin_lock) != PJ_SUCCESS) return -1;
+    }
+    pj_mutex_lock(g_pin_lock);
+    for (i = 0; i < SP_PINS; i++) {
+        if (strcmp(g_pins[i].name, name) == 0) { slot = i; break; }
+        if (slot < 0 && !g_pins[i].name[0]) slot = i;
+    }
+    if (slot < 0) slot = 0;
+    snprintf(g_pins[slot].name, sizeof(g_pins[slot].name), "%s", name);
+    snprintf(g_pins[slot].ip, sizeof(g_pins[slot].ip), "%s", ip);
+    snprintf(g_pins[slot].fp, sizeof(g_pins[slot].fp), "%s", fp);
+    pj_mutex_unlock(g_pin_lock);
+    return 0;
+}
+
+/* 1 = certificado confere, 0 = não confere ou ilegível */
+static int cert_matches(const pj_ssl_cert_info *ci, const char *pin)
+{
+    char b64[4096], hex[65];
+    pj_uint8_t der[3072], md[32];
+    int i, n = 0, der_len = sizeof(der);
+    const pj_str_t *raw;
+    pj_str_t in;
+
+    if (!ci || ci->raw.slen <= 0) return 0;
+    raw = &ci->raw;
+    for (i = 0; i < raw->slen && n < (int)sizeof(b64) - 1; i++) {
+        char ch = raw->ptr[i];
+        if (ch == '-') {  /* pula as linhas BEGIN/END */
+            while (i < raw->slen && raw->ptr[i] != '\n') i++;
+            continue;
+        }
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/' || ch == '=')
+            b64[n++] = ch;
+    }
+    in.ptr = b64;
+    in.slen = n;
+    if (n == 0 || pj_base64_decode(&in, der, &der_len) != PJ_SUCCESS) return 0;
+    sha256(der, (size_t)der_len, md);
+    for (i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", md[i]);
+    return strcmp(hex, pin) == 0;
+}
+
+static void on_transport_state(pjsip_transport *tp, pjsip_transport_state state, const pjsip_transport_state_info *info)
+{
+    char ip[64], name[64], pin[65] = "";
+    const pjsip_tls_state_info *tls;
+    int i;
+
+    if (state != PJSIP_TP_STATE_CONNECTED || !PJSIP_TRANSPORT_IS_SECURE(tp) || tp->dir != PJSIP_TP_DIR_OUTGOING || !g_pin_lock)
+        return;
+    pj_sockaddr_print(&tp->key.rem_addr, ip, sizeof(ip), 0);
+    pjstr_copy(name, sizeof(name), &tp->remote_name.host);
+    pj_mutex_lock(g_pin_lock);
+    for (i = 0; i < SP_PINS; i++)
+        if (g_pins[i].name[0] && (strcmp(g_pins[i].ip, ip) == 0 || strcmp(g_pins[i].name, name) == 0))
+            snprintf(pin, sizeof(pin), "%s", g_pins[i].fp);
+    pj_mutex_unlock(g_pin_lock);
+    if (!pin[0]) return;
+
+    tls = info ? (const pjsip_tls_state_info *)info->ext_info : NULL;
+    if (tls && tls->ssl_sock_info && cert_matches(tls->ssl_sock_info->remote_cert_info, pin)) return;
+    /* fecha antes de qualquer mensagem sair: o REGISTER pendente falha e a conta mostra erro */
+    PJ_LOG(2, ("sp_shim", "TLS: certificado de %s não é o fixado; conexão recusada", ip));
+    pjsip_transport_shutdown(tp);
+}
+
 static int get_transport(int kind, pjsua_transport_id *out)
 {
     static const pjsip_transport_type_e types[3] = {
@@ -325,6 +461,7 @@ int sp_account_add(const sp_account_cfg *c, int *acc_id)
     if (st != PJ_SUCCESS) return st;
 
     default_port = c->transport == SP_TP_TLS ? 5061 : 5060;
+    if (c->transport == SP_TP_TLS && c->tls_fp && c->tls_fp[0] && pin_set(c->domain, c->tls_fp) != 0) return PJ_EINVAL;
     if (c->port > 0 && c->port != default_port) snprintf(port, sizeof(port), ":%d", c->port);
 
     snprintf(id, sizeof(id), "sip:%s@%s", c->username, c->domain);

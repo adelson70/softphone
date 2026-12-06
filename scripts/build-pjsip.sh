@@ -74,7 +74,8 @@ case "$TARGET" in
   *-apple-*)    SSL_OPT=() ;;                       # Network.framework (autodetect)
   *-linux-android*)
     fetch "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$MBEDTLS_VER/mbedtls-$MBEDTLS_VER.tar.bz2" "mbedtls-$MBEDTLS_VER.tar.bz2"
-    if [ ! -f "$PREFIX/lib/libmbedtls.a" ]; then
+    # .pc com outro prefixo (projeto movido de pasta) faz o configure do PJSIP desligar o TLS: recompila
+    if [ ! -f "$PREFIX/lib/libmbedtls.a" ] || ! grep -qx "prefix=$PREFIX" "$PREFIX/lib/pkgconfig/mbedtls.pc"; then
       rm -rf "$WORK/mbedtls" && mkdir -p "$WORK/mbedtls" && tar -xjf "$DEPS/mbedtls-$MBEDTLS_VER.tar.bz2" -C "$WORK/mbedtls" --strip-components=1
       cmake -S "$WORK/mbedtls" -B "$WORK/mbedtls/_b" "${CMAKE_ARGS[@]}" -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF
       cmake --build "$WORK/mbedtls/_b" -j "$JOBS" && cmake --install "$WORK/mbedtls/_b"
@@ -180,6 +181,33 @@ if [ -n "${ABI:-}" ]; then
   # sem isso o Call-ID sai vazio e o servidor descarta. Usa o gerador nativo do pjlib.
   sed -i.bak 's/guid_android\.o/guid_simple.o/' pjlib/build/os-auto.mak
   grep -q guid_simple.o pjlib/build/os-auto.mak
+fi
+# Sem TLS o configure segue calado (já aconteceu com o mbedTLS num caminho antigo): falha alto.
+grep -q "^#define PJ_HAS_SSL_SOCK 1" pjlib/include/pj/compat/os_auto.h || { echo "PJSIP configurado sem TLS: ver config.log" >&2; exit 1; }
+# Backend mbedTLS (Android): entrega o certificado do servidor em PEM, como o OpenSSL já faz.
+# O shim (sp_shim.c) precisa dele para conferir a impressão digital fixada pelo QR do PBX32.
+MBED_SSL=pjlib/src/pj/ssl_sock_mbedtls.c
+if [ -f "$MBED_SSL" ] && ! grep -q "echo: raw PEM" "$MBED_SSL"; then
+  python3 - "$MBED_SSL" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+anchor = "    ci->version = crt->version;\n"
+assert s.count(anchor) == 1, "ssl_sock_mbedtls.c mudou: revisar o patch do Echo"
+s = s.replace(anchor, anchor + """
+    /* echo: raw PEM do certificado (o backend OpenSSL preenche; o app fixa a impressão digital) */
+    {
+        unsigned char pem[4096];
+        size_t olen = 0;
+        if (mbedtls_pem_write_buffer("-----BEGIN CERTIFICATE-----\\n", "-----END CERTIFICATE-----\\n",
+                                     crt->raw.p, crt->raw.len, pem, sizeof(pem), &olen) == 0)
+            pj_strdup2(pool, &ci->raw, (char *)pem);
+    }
+""")
+inc = '#include "mbedtls/ssl.h"\n'
+assert s.count(inc) == 1, "ssl_sock_mbedtls.c mudou: revisar o patch do Echo"
+s = s.replace(inc, inc + '#include "mbedtls/pem.h"\n')
+open(p, "w").write(s)
+PY
 fi
 make dep >/dev/null
 make -j "$JOBS" lib

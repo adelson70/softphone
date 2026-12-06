@@ -7,6 +7,9 @@ use std::sync::Mutex;
 use tauri::AppHandle;
 
 static RINGING: Mutex<bool> = Mutex::new(false);
+/// Há chamada (tocando, chamando ou em curso). Separado de `RINGING` para não refazer o aviso a cada snapshot.
+#[cfg(target_os = "android")]
+static IN_CALL: Mutex<bool> = Mutex::new(false);
 
 /// Ações vindas do aviso (mesmos números no Kotlin).
 pub const ACT_ANSWER: i32 = 1;
@@ -14,6 +17,18 @@ pub const ACT_REJECT: i32 = 2;
 
 /// Chamado a cada snapshot; só age quando começa ou termina uma chamada recebida.
 pub fn on_snapshot(app: &AppHandle, s: &Snapshot) {
+    // Fim de qualquer chamada (atendida ou perdida): o app deixa de aparecer sobre a tela bloqueada.
+    #[cfg(target_os = "android")]
+    {
+        let in_call = s.call_status != CallStatus::Idle;
+        let mut was = IN_CALL.lock().unwrap();
+        if *was != in_call {
+            *was = in_call;
+            if !in_call {
+                platform::idle();
+            }
+        }
+    }
     let ringing = s.call_status == CallStatus::Incoming;
     {
         let mut was = RINGING.lock().unwrap();
@@ -137,22 +152,62 @@ mod platform {
 #[cfg(target_os = "android")]
 mod platform {
     use super::*;
-    use jni::objects::{JObject, JValue};
+    use jni::objects::{JClass, JObject, JValue};
     use jni::sys::jint;
     use jni::{JNIEnv, JavaVM};
 
-    pub fn set(_app: &AppHandle, ringing: bool, name: String, number: String) {
-        // Fora da thread do PJSIP: o Kotlin pode demorar (notificação, serviço).
-        std::thread::spawn(move || {
-            if let Err(e) = call(ringing, &name, &number) {
-                eprintln!("[aviso] JNI: {e}");
-            }
+    type Job = Box<dyn FnOnce() -> jni::errors::Result<()> + Send>;
+
+    /// Fora da thread do PJSIP (o Kotlin pode demorar: notificação, serviço), numa thread só,
+    /// para os avisos chegarem na ordem (fim de uma chamada antes do toque da seguinte).
+    fn run(job: Job) {
+        static TX: Mutex<Option<std::sync::mpsc::Sender<Job>>> = Mutex::new(None);
+        let mut tx = TX.lock().unwrap();
+        let sender = tx.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Job>();
+            std::thread::spawn(move || {
+                for job in rx {
+                    if let Err(e) = job() {
+                        eprintln!("[aviso] JNI: {e}");
+                    }
+                }
+            });
+            tx
         });
+        let _ = sender.send(job);
     }
 
-    /// `CallNotifier.onCallState(Context, Boolean, String, String)`. A classe do app é carregada pelo
-    /// ClassLoader do contexto: `FindClass` numa thread nativa só enxerga as classes do sistema.
+    pub fn set(_app: &AppHandle, ringing: bool, name: String, number: String) {
+        run(Box::new(move || call(ringing, &name, &number)));
+    }
+
+    /// Nenhuma chamada: `CallNotifier.onIdle()` tira o app de cima da tela bloqueada.
+    pub fn idle() {
+        run(Box::new(|| {
+            with_notifier(|env, class, _| env.call_static_method(class, "onIdle", "()V", &[]).map(|_| ()))
+        }));
+    }
+
+    /// `CallNotifier.onCallState(Context, Boolean, String, String)`.
     fn call(ringing: bool, name: &str, number: &str) -> jni::errors::Result<()> {
+        with_notifier(|env, class, context| {
+            let name = env.new_string(name)?;
+            let number = env.new_string(number)?;
+            env.call_static_method(
+                class,
+                "onCallState",
+                "(Landroid/content/Context;ZLjava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(context), JValue::Bool(ringing.into()), JValue::Object(&name), JValue::Object(&number)],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Chama `f` com a classe `CallNotifier` e o contexto do app. A classe é carregada pelo ClassLoader
+    /// do contexto: `FindClass` numa thread nativa só enxerga as classes do sistema.
+    fn with_notifier(
+        f: impl FnOnce(&mut JNIEnv, &JClass, &JObject) -> jni::errors::Result<()>,
+    ) -> jni::errors::Result<()> {
         let ctx = ndk_context::android_context();
         let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }?;
         let mut env = vm.attach_current_thread()?;
@@ -162,19 +217,13 @@ mod platform {
         let class = env
             .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&cname)])?
             .l()?;
-        let name = env.new_string(name)?;
-        let number = env.new_string(number)?;
-        let r = env.call_static_method(
-            jni::objects::JClass::from(class),
-            "onCallState",
-            "(Landroid/content/Context;ZLjava/lang/String;Ljava/lang/String;)V",
-            &[JValue::Object(&context), JValue::Bool(ringing.into()), JValue::Object(&name), JValue::Object(&number)],
-        );
+        let class = JClass::from(class);
+        let r = f(&mut env, &class, &context);
         if env.exception_check()? {
             env.exception_describe()?;
             env.exception_clear()?;
         }
-        r.map(|_| ())
+        r
     }
 
     /// Botões da notificação (Kotlin: `CallNotifier.nativeAction`).

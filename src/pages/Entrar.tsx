@@ -21,8 +21,8 @@ import { friendlyError } from '../ui/errors'
 // Celular lê o QR com a câmera; no PC cola-se o link copiado no painel do PBX32.
 const IS_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent)
 
-type QrAccount = { user: string; pass: string; name: string; server: string; port: number; id?: string | null }
-type LoginConfig = { username: string; password: string; server: string; port?: number; protocol: SipTransportProtocol; pbxId?: string }
+type QrAccount = { user: string; pass: string; name: string; server: string; port: number; id?: string | null; tlsPort?: number | null; fp?: string | null }
+type LoginConfig = { username: string; password: string; server: string; port?: number; protocol: SipTransportProtocol; pbxId?: string; tlsFp?: string }
 
 const TRANSPORTS: Array<{ value: SipTransportProtocol; label: string; hint: string }> = [
   { value: 'udp', label: 'UDP', hint: 'Padrão' },
@@ -133,13 +133,16 @@ export default function Entrar() {
     setQrLink('')
     void login(async () => {
       const a = await invoke<QrAccount>('qr_login', { link })
+      // PBX com TLS: SIP cifrado e só o certificado dele (a impressão digital vem cifrada no QR)
+      const tls = !!(a.tlsPort && a.fp)
       return {
         username: a.user,
         password: a.pass,
         server: a.server,
-        port: a.port === 5060 ? undefined : a.port,
-        protocol: 'udp',
+        port: tls ? (a.tlsPort === 5061 ? undefined : a.tlsPort ?? undefined) : a.port === 5060 ? undefined : a.port,
+        protocol: tls ? 'tls' : 'udp',
         pbxId: a.id ?? undefined,
+        tlsFp: tls ? a.fp ?? undefined : undefined,
       }
     })
   }

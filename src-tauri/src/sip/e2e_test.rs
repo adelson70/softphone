@@ -159,6 +159,7 @@ fn register_call_busy_incoming_unregister() {
             auth_user: None,
             srtp: None,
             stun: None,
+            tls_fp: None,
         })
     })
     .unwrap();
@@ -211,6 +212,7 @@ fn register_call_busy_incoming_unregister() {
             auth_user: None,
             srtp: None,
             stun: None,
+            tls_fp: None,
         })
     })
     .unwrap();

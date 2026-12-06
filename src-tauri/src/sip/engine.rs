@@ -122,6 +122,8 @@ pub struct Credentials {
     /// 0 = off, 1 = opcional, 2 = obrigatório
     pub srtp: Option<u8>,
     pub stun: Option<String>,
+    /// SHA-256 (hex) do certificado do servidor: com TLS, só ele é aceito (vem do QR do PBX32)
+    pub tls_fp: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -517,6 +519,11 @@ impl Engine {
         let auth = c.auth_user.as_deref().map(cstring).transpose()?;
         let dom = cstring(&domain)?;
         let stun = c.stun.as_deref().filter(|s| !s.is_empty()).map(cstring).transpose()?;
+        let fp = c.tls_fp.as_deref().map(|f| f.trim().to_ascii_lowercase()).filter(|f| !f.is_empty());
+        if fp.as_deref().is_some_and(|f| f.len() != 64 || !f.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err("Impressão digital do certificado inválida".into());
+        }
+        let fp = fp.as_deref().map(cstring).transpose()?;
         let cfg = SpAccountCfg {
             username: user.as_ptr(),
             password: pass.as_ptr(),
@@ -527,6 +534,7 @@ impl Engine {
             srtp: c.srtp.map_or(if transport == 2 { 1 } else { 0 }, c_int::from),
             stun: stun.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             reg_timeout: 300,
+            tls_fp: fp.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
         };
 
         let info = AccountInfo {

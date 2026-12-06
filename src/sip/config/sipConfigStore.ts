@@ -10,6 +10,8 @@ export interface SipConfig {
   protocol?: SipTransportProtocol
   /** Identificação do PBX vinda do QR: não muda quando o endereço dele muda. */
   pbxId?: string
+  /** TLS: certificado fixado do PBX (SHA-256, hex), vindo do QR. */
+  tlsFp?: string
 }
 
 /** Conta salva no aparelho. */
@@ -24,7 +26,7 @@ export function accountId(cfg: Pick<SipConfig, 'username' | 'server'>): string {
 }
 
 export function toCredentials(a: SavedAccount): SipCredentials {
-  return { id: a.id, username: a.username, password: a.password, server: a.server, port: a.port, protocol: a.protocol }
+  return { id: a.id, username: a.username, password: a.password, server: a.server, port: a.port, protocol: a.protocol, tlsFp: a.tlsFp }
 }
 
 function valid(cfg: unknown): cfg is SipConfig {
@@ -63,7 +65,7 @@ export async function saveAccount(cfg: SipConfig, makeActive = false): Promise<S
   const list = await loadAccounts()
   const i = list.findIndex((a) => a.id === acc.id)
   // login manual na mesma conta não apaga a identificação que veio do QR
-  if (i >= 0) list[i] = { ...acc, pbxId: acc.pbxId ?? list[i].pbxId }
+  if (i >= 0) list[i] = { ...acc, pbxId: acc.pbxId ?? list[i].pbxId, tlsFp: acc.tlsFp ?? list[i].tlsFp }
   else list.push(acc)
   await setStorage(ACCOUNTS_KEY, list)
   if (makeActive || list.length === 1) await saveActiveId(acc.id)
