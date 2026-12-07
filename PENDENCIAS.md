@@ -36,9 +36,10 @@ O que envolve a placa (TLS, SRTP, registro) tem o histórico em `PENDENCIAS.md` 
 
 ## Distribuição
 
-- [ ] Publicar o release 3.x: o último com binários é o 2.0.0 (Electron).
+- [x] Release 3.0.0 com AppImage, deb, rpm e APK arm64 assinado (2026-12-07). O APK assinado não foi testado num aparelho.
+- [ ] CI: Linux passa; macOS e iOS param em `build-pjsip.sh` (`SSL_OPT[@]: unbound variable`) e o Android em `setup-android`.
 - [ ] Confirmar a origem e a licença dos sons em `public/*.mp3`.
-- [ ] APK de release: configuração de assinatura não encontrada.
+- [ ] APK de release: assinado à mão, fora do Gradle e do CI.
 - [ ] Recompilar e instalar no PC com o login automático.
 - [ ] Windows: sem build no CI nem em `scripts/build-pjsip.sh`.
 - [ ] iOS: sem PushKit nem CallKit.
