@@ -3,6 +3,7 @@ name = "echo"
 version = "3.0.0"
 description = "Echo - softphone SIP (Tauri + Rust + PJSIP)"
 authors = ["adelson70"]
+license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.80"
 

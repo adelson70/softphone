@@ -8,23 +8,24 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-blue?style=flat-square&logo=github)](https://github.com/adelson70/softphone)
 [![Website](https://img.shields.io/badge/Website-Landing%20Page-green?style=flat-square)](https://echo-landingpage-eta.vercel.app/)
-[![License](https://img.shields.io/badge/License-Private-red?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat-square)](LICENSE)
 
 </div>
 
 ## 📋 Sobre
 
-O **Echo** é um softphone SIP moderno e profissional com núcleo nativo em **Rust + PJSIP** e interface leve em **Tauri 2** (sem Electron). Disponível para Linux, macOS, Android e iOS, oferece uma experiência completa de comunicação VoIP com recursos avançados de gerenciamento de chamadas, histórico completo, agenda de contatos e controle de áudio.
+O **Echo** é um softphone SIP moderno e profissional com núcleo nativo em **Rust + PJSIP** e interface leve em **Tauri 2** (sem Electron). Usado em Linux e Android (macOS e iOS têm build configurado, ainda sem teste), oferece uma experiência completa de comunicação VoIP com recursos avançados de gerenciamento de chamadas, histórico completo, agenda de contatos e controle de áudio.
 
 ### ✨ Características Principais
 
 - 🎯 **Interface Moderna**: Design intuitivo e responsivo com Tailwind CSS
 - 📞 **Chamadas Completas**: Suporte para chamadas de entrada e saída
 - 🌐 **Multi-Protocolo**: **UDP**, **TCP** e **TLS + SRTP** nativos; Opus, G.722 e G.711 com cancelamento de eco WebRTC
-- 🔇 **Controle de Áudio**: Mute, speaker e ajustes de volume
+- 🔇 **Controle de Áudio**: Mudo e espera
 - 📋 **Histórico de Chamadas**: Registro completo com busca e filtros
 - 👥 **Agenda de Contatos**: Gerenciamento completo de contatos com busca
-- 🔄 **Transferência de Chamadas**: Transferência assistida e cega
+- 🔄 **Transferência de Chamadas**: Cega, ou assistida com conexão automática quando o destino atende
+- 📷 **Login por QR code** com o [PBX32](https://github.com/adelson70/pbx32)
 - ⌨️ **DTMF**: Envio de tons DTMF durante chamadas
 - 🔊 **Feedback de Áudio**: Sons para diferentes estados de chamada
 - 💾 **Armazenamento Local**: Dados salvos localmente (tauri-plugin-store)
@@ -57,6 +58,7 @@ Linux: `webkit2gtk-4.1`, `openssl` e `alsa-lib` (dev). Android: SDK + NDK, Java 
 macOS/iOS: Xcode (só compilam em macOS; veja `.github/workflows/build.yml`).
 
 ```bash
+git clone https://github.com/adelson70/softphone.git && cd softphone
 npm install
 
 # 1) PJSIP + Opus (+ mbedTLS no Android) para o alvo desejado -> native/out/<alvo>
@@ -111,7 +113,7 @@ Alvos aceitos por `scripts/build-pjsip.sh`: `x86_64-unknown-linux-gnu`, `aarch64
 
 #### 🎛️ Durante a Chamada
 - **Mute/Unmute**: Controle do microfone
-- **Speaker**: Alternar entre fone de ouvido e viva-voz
+- **Espera**: Pausar e retomar a chamada
 - **Teclado DTMF**: Envie tons durante a chamada
 - **Transferência**: Transfira chamadas (assistida ou cega)
 - **Desligar**: Encerre a chamada
@@ -119,7 +121,7 @@ Alvos aceitos por `scripts/build-pjsip.sh`: `x86_64-unknown-linux-gnu`, `aarch64
 ## 🏗️ Estrutura do Projeto
 
 ```
-softphonejs/
+softphone/
 ├── src/                  # Interface React (páginas, componentes, hooks SIP)
 │   ├── platform/tauri.ts # Ponte com o Tauri (storage, janela)
 │   └── sip/native/       # Cliente nativo: comandos Tauri + snapshot do Rust
@@ -178,14 +180,14 @@ A interface foi projetada com foco em:
 
 ## 🔒 Segurança
 
-- Credenciais SIP armazenadas localmente de forma segura
+- Credenciais SIP salvas só no aparelho, **ainda sem cifra** (veja [PENDENCIAS.md](PENDENCIAS.md))
 - Comunicação via WSS (WebSocket Secure) quando disponível
 - TLS e SRTP no núcleo nativo (PJSIP)
 - Sem transmissão de dados para servidores externos
 
 ## 📚 Documentação Adicional
 
-- [Integração do Módulo Nativo](docs/INTEGRACAO_NATIVA.md) - Guia completo para UDP/TCP
+- [Pendências](PENDENCIAS.md): o que falta e o que ainda não foi testado
 
 ## 🤝 Contribuindo
 
@@ -199,9 +201,10 @@ Contribuições são bem-vindas! Por favor:
 
 ## 📄 Licença
 
-Este projeto é privado. Todos os direitos reservados.
+Software livre sob a [GNU GPL v3](LICENSE) ou posterior: você pode usar, estudar, modificar e distribuir. Quem distribuir
+uma versão, modificada ou não, precisa oferecer o código-fonte sob a mesma licença. Sem garantia.
 
-O módulo nativo usa PJSIP que está sob GPL v2 ou licença comercial.
+O núcleo usa o PJSIP, licenciado sob GPL v2 ou posterior (ou licença comercial).
 
 ## 🔗 Links
 
@@ -220,6 +223,6 @@ Desenvolvido com ❤️ por [adelson70](https://github.com/adelson70)
 
 **Echo - Sua solução profissional para comunicação VoIP**
 
-*Agora com suporte a UDP, TCP e WebSocket*
+*UDP, TCP, TLS e WebSocket*
 
 </div>

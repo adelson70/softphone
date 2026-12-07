@@ -36,11 +36,9 @@ O que envolve a placa (TLS, SRTP, registro) tem o histórico em `PENDENCIAS.md` 
 
 ## Distribuição
 
-- [ ] `main` ainda é a versão Electron; o código atual está em `tauri-rust`.
+- [ ] Publicar o release 3.x: o último com binários é o 2.0.0 (Electron).
+- [ ] Confirmar a origem e a licença dos sons em `public/*.mp3`.
 - [ ] APK de release: configuração de assinatura não encontrada.
 - [ ] Recompilar e instalar no PC com o login automático.
-- [ ] Windows: citado no `package.json`, sem build no CI nem em `scripts/build-pjsip.sh`.
+- [ ] Windows: sem build no CI nem em `scripts/build-pjsip.sh`.
 - [ ] iOS: sem PushKit nem CallKit.
-- [ ] README: cita `docs/INTEGRACAO_NATIVA.md` e `LICENSE`, que não existem, e diz que as credenciais ficam guardadas
-      "de forma segura".
-- [ ] Antes de distribuir: definir a licença (o PJSIP é GPL v2 ou comercial; o README diz "privado").

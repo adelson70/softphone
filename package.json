@@ -2,8 +2,9 @@
   "name": "echo",
   "private": true,
   "version": "3.0.0",
-  "description": "Softphone SIP leve e nativo (Tauri 2 + Rust + PJSIP) para Linux, macOS, Windows, Android e iOS: Opus, G.722, TLS/SRTP e cancelamento de eco.",
+  "description": "Softphone SIP leve e nativo (Tauri 2 + Rust + PJSIP) para Linux, macOS, Android e iOS: Opus, G.722, TLS/SRTP e cancelamento de eco.",
   "type": "module",
+  "license": "GPL-3.0-or-later",
   "author": "adelson70",
   "repository": {
     "type": "git",
